@@ -1,0 +1,80 @@
+/* ==========================================================================
+   sw.js — cache-first service worker. Full offline after the first load.
+   Bump CACHE_VERSION whenever a precached file changes.
+   ========================================================================== */
+
+const CACHE_VERSION = 'mass-v2';
+
+const PRECACHE = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './assets/css/app.css',
+  './assets/js/main.js',
+  './assets/js/store.js',
+  './assets/js/sync.js',
+  './assets/js/calc.js',
+  './assets/js/chart.js',
+  './assets/js/score.js',
+  './assets/js/ui.js',
+  './assets/js/tabs/home.js',
+  './assets/js/tabs/water.js',
+  './assets/js/tabs/food.js',
+  './assets/js/tabs/workout.js',
+  './assets/js/tabs/data.js',
+  './icons/icon-180.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+];
+
+self.addEventListener('install', event => {
+  event.waitUntil(
+    caches.open(CACHE_VERSION)
+      // addAll is atomic — one 404 kills the whole install, so add individually
+      .then(cache => Promise.all(PRECACHE.map(url => cache.add(url).catch(() => null))))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE_VERSION).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  const url = new URL(req.url);
+  // Never touch the cloud sync API — it must always hit the network (or fail silently).
+  if (url.origin !== self.location.origin) return;
+
+  event.respondWith(
+    caches.match(req, { ignoreSearch: false }).then(hit => {
+      if (hit) {
+        // refresh in the background so the next launch is current
+        fetch(req).then(res => {
+          if (res && res.ok) caches.open(CACHE_VERSION).then(c => c.put(req, res.clone()));
+        }).catch(() => {});
+        return hit;
+      }
+      return fetch(req)
+        .then(res => {
+          if (res && res.ok && res.type === 'basic') {
+            const copy = res.clone();
+            caches.open(CACHE_VERSION).then(c => c.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => {
+          // navigations fall back to the app shell so deep links work offline
+          if (req.mode === 'navigate') return caches.match('./index.html');
+          return new Response('', { status: 504, statusText: 'offline' });
+        });
+    })
+  );
+});
