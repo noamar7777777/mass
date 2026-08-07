@@ -219,6 +219,33 @@ export function swipeRow(contentEl, onDelete, label = 'מחק') {
   return wrap;
 }
 
+export const TRASH_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true">
+  <path d="M4.5 7h15M10 7V5.5A1.5 1.5 0 0 1 11.5 4h1A1.5 1.5 0 0 1 14 5.5V7m3 0v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V7m3.5 4v6m3-6v6"
+        fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+/**
+ * A row that can ALWAYS be deleted: a VISIBLE 44px trash button appended to the
+ * row, plus swipeRow's gesture as a shortcut for whoever discovers it.
+ *
+ * Why the visible button exists (bug reported 2026-08-07): the log rows were
+ * swipe-only. Noam demoed the app to his father, logged water and food he never
+ * consumed, and concluded — correctly — that there was no way to remove them.
+ * An affordance nobody can see is an affordance that does not exist. Every list
+ * of records in this app goes through here; nothing gets a hidden-only delete.
+ */
+export function deletableRow(contentEl, onDelete, { label = 'מחק' } = {}) {
+  const btn = elm('button', 'rowdel', TRASH_SVG);
+  btn.type = 'button';
+  btn.setAttribute('aria-label', label);
+  btn.addEventListener('click', ev => {
+    ev.stopPropagation();          // rows can also be tappable (food = edit)
+    ev.preventDefault();
+    onDelete();
+  });
+  contentEl.appendChild(btn);
+  return swipeRow(contentEl, onDelete, 'מחק');
+}
+
 /* ------------------------------ small bits ------------------------------- */
 
 export function emptyState({ icon = '·', title, text, action = null }) {

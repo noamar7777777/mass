@@ -3,7 +3,10 @@
    Bump CACHE_VERSION whenever a precached file changes.
    ========================================================================== */
 
-const CACHE_VERSION = 'mass-v2';
+// v3 (2026-08-07): entries.js added; deletable rows, weight fix, scroll reset.
+// An installed PWA is cache-first — a file that is not listed here, or a version
+// that is not bumped, means Noam's phone keeps running yesterday's app.
+const CACHE_VERSION = 'mass-v3';
 
 const PRECACHE = [
   './',
@@ -16,6 +19,7 @@ const PRECACHE = [
   './assets/js/calc.js',
   './assets/js/chart.js',
   './assets/js/score.js',
+  './assets/js/entries.js',
   './assets/js/ui.js',
   './assets/js/tabs/home.js',
   './assets/js/tabs/water.js',

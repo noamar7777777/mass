@@ -5,8 +5,9 @@
 import * as store from '../store.js';
 import * as C from '../calc.js';
 import { ringGauge, barChart } from '../chart.js';
+import { entryRow, renderJournal } from '../entries.js';
 import {
-  esc, elm, qs, qsa, clear, toast, sheet, confirmSheet, swipeRow, emptyState,
+  esc, elm, qs, qsa, clear, toast, sheet, confirmSheet, deletableRow, emptyState,
   chartSlot, num, fieldHtml, NUM_ATTRS, INT_ATTRS, haptic,
 } from '../ui.js';
 
@@ -53,6 +54,8 @@ function addFood({ name, kcal, protein }) {
     rememberFood(s, { name, kcal, protein });
   });
   haptic(12);
+  // The toast is a shortcut, not the escape hatch — every row in "מה אכלת היום"
+  // and in the journal carries a permanent delete button (entries.js).
   toast(`${name} נוסף`, {
     action: {
       label: 'בטל',
@@ -258,7 +261,11 @@ function renderMain(host, ctx) {
   /* today's log */
   const logCard = elm('div', 'card');
   logCard.innerHTML = `<div class="card__head"><span class="card__title">מה אכלת היום</span>
-    <span class="card__title" dir="ltr">${entries.length}</span></div>`;
+    <span class="row" style="gap:8px;align-items:center">
+      <span class="xs faint"><span dir="ltr">${entries.length}</span> רשומות</span>
+      <button class="btn btn--sm btn--quiet" type="button" data-journal>כל הימים ›</button>
+    </span></div>`;
+  qs('[data-journal]', logCard).addEventListener('click', () => ctx.navigate('#/food/log'));
   if (!entries.length) {
     logCard.appendChild(emptyState({
       icon: '🍽️', title: 'עוד לא רשמת אוכל',
@@ -266,24 +273,12 @@ function renderMain(host, ctx) {
     }));
   } else {
     const list = elm('div', 'list');
+    // newest first; tap the row to edit, tap the trash to delete (entries.js)
     for (const e of [...entries].reverse()) {
-      const row = elm('div', 'list__item');
-      const time = new Date(e.at).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
-      row.innerHTML = `
-        <div class="list__main">
-          <div class="list__name">${esc(e.name)}</div>
-          <div class="list__meta"><span dir="ltr">${esc(time)}</span> · <span dir="ltr">${C.fmtInt(e.protein)}</span>ג׳ חלבון</div>
-        </div>
-        <div class="list__value" dir="ltr" style="color:${FOOD}">${C.fmtInt(e.kcal)}</div>`;
-      row.style.cursor = 'pointer';
-      row.addEventListener('click', ev => {
-        if (ev.target.closest('button')) return;
-        foodSheet(e);
-      });
-      list.appendChild(swipeRow(row, () => store.update(s => {
-        s.food[key] = (s.food[key] || []).filter(x => x.id !== e.id);
-        if (!s.food[key].length) delete s.food[key];
-      })));
+      list.appendChild(entryRow('food', key, e, {
+        onEdit: foodSheet,
+        extraMeta: `<span dir="ltr">${C.fmtInt(e.protein)}</span>ג׳ חלבון`,
+      }));
     }
     logCard.appendChild(list);
   }
@@ -359,11 +354,11 @@ function renderLibrary(host, ctx) {
         </div>
         <button class="btn btn--sm btn--ghost" data-edit>ערוך</button>`;
       qs('[data-edit]', row).addEventListener('click', () => libEditSheet(f));
-      list.appendChild(swipeRow(row, async () => {
+      list.appendChild(deletableRow(row, async () => {
         if (await confirmSheet({ title: 'למחוק מהספרייה?', text: f.name, ok: 'מחק', danger: true })) {
           store.update(s => { s.foodLibrary = s.foodLibrary.filter(x => x.id !== f.id); });
         }
-      }));
+      }, { label: `מחק את ${f.name} מהספרייה` }));
     }
     listBox.appendChild(list);
   };
@@ -408,6 +403,12 @@ export default {
   id: 'food',
   render(host, route, ctx) {
     if (route.parts[0] === 'library') return renderLibrary(host, ctx);
+    if (route.parts[0] === 'log') {
+      return renderJournal(host, 'food', ctx, {
+        onEdit: foodSheet,
+        metaFor: e => `<span dir="ltr">${C.fmtInt(e.protein)}</span>ג׳ חלבון`,
+      });
+    }
     return renderMain(host, ctx);
   },
 };

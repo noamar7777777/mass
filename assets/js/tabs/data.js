@@ -7,9 +7,42 @@ import * as sync from '../sync.js';
 import * as C from '../calc.js';
 import { lineChart } from '../chart.js';
 import {
-  esc, elm, qs, qsa, toast, sheet, confirmSheet, swipeRow, emptyState,
+  esc, elm, qs, qsa, toast, sheet, confirmSheet, deletableRow, emptyState,
   chartSlot, num, fieldHtml, NUM_ATTRS, INT_ATTRS, haptic,
 } from '../ui.js';
+
+/**
+ * THE single write path for "what does Noam weigh".
+ *
+ * Bug reported 2026-08-07: the profile card *read* the weight from weightLog
+ * (via calc.currentWeight) but *wrote* it to profile.weightKg — a field
+ * currentWeight only falls back to when the log is empty. So the first save
+ * seeded the log and worked; every later edit changed a value nothing reads,
+ * the card repainted from the log, and the number never moved.
+ *
+ * The field is a weigh-in. Saving it upserts today's weigh-in, exactly like the
+ * שקילה sheet. Saving an unchanged number logs nothing — otherwise pressing
+ * "שמור פרופיל" would mint a weigh-in (and its +1 point) out of nothing.
+ */
+function setWeight(draft, kg, { date = C.today(), force = false } = {}) {
+  const v = C.round(kg, 1);
+  if (!Number.isFinite(v) || v <= 0) return false;
+  // An untouched field must not mint a weigh-in (and its +1 point) out of thin air.
+  if (!force && C.currentWeight(draft) === v) return false;
+  draft.weightLog = draft.weightLog.filter(w => w.date !== date);   // one weigh-in per day
+  draft.weightLog.push({ date, kg: v });
+  draft.weightLog.sort((a, b) => a.date.localeCompare(b.date));
+  draft.profile.weightKg = draft.weightLog[draft.weightLog.length - 1].kg;
+  if (draft.profile.goalStartWeightKg == null) draft.profile.goalStartWeightKg = draft.weightLog[0].kg;
+  return true;
+}
+
+/** Keep profile.weightKg honest after a weigh-in is deleted. */
+function syncWeightFromLog(draft) {
+  draft.profile.weightKg = draft.weightLog.length
+    ? draft.weightLog[draft.weightLog.length - 1].kg
+    : null;
+}
 
 const MASS = '#34D399';
 const GOALC = '#8A94A2';
@@ -38,6 +71,7 @@ function profileCard(host) {
         ${fieldHtml({ label: 'משקל נוכחי (ק״ג)', id: 'p-w', value: C.currentWeight(store.get()) ?? '', placeholder: '72', attrs: NUM_ATTRS })}
         ${fieldHtml({ label: 'אימונים בשבוע', id: 'p-wk', value: p.workoutsPerWeek ?? '', placeholder: '4', attrs: INT_ATTRS })}
       </div>
+      <p class="xs faint">שינוי המשקל כאן נרשם כשקילה של היום ומעדכן את כל החישובים.</p>
     </div>`;
 
   let sex = p.sex;
@@ -54,16 +88,14 @@ function profileCard(host) {
     const heightCm = num(qs('#p-h', card).value);
     const weightKg = num(qs('#p-w', card).value);
     const workoutsPerWeek = num(qs('#p-wk', card).value);
+    let logged = false;
     store.update(s => {
       Object.assign(s.profile, { sex, age, heightCm, workoutsPerWeek });
-      if (weightKg) {
-        s.profile.weightKg = weightKg;
-        // no weigh-in recorded yet → seed the log so the graph has an anchor
-        if (!s.weightLog.length) s.weightLog.push({ date: C.today(), kg: weightKg });
-        if (s.profile.goalStartWeightKg == null) s.profile.goalStartWeightKg = weightKg;
-      }
+      // the field IS a weigh-in — see setWeight() for why writing profile.weightKg
+      // alone silently did nothing
+      if (weightKg) logged = setWeight(s, weightKg);
     });
-    toast('הפרופיל נשמר');
+    toast(logged ? `הפרופיל נשמר · נרשמה שקילה ${C.fmtKg(C.round(weightKg, 1))} ק״ג` : 'הפרופיל נשמר');
   });
   card.appendChild(save);
   host.appendChild(card);
@@ -238,13 +270,8 @@ async function weighSheet() {
         const kg = num(qs('#wg-kg', body).value);
         const date = qs('#wg-d', body).value || C.today();
         if (!kg || kg <= 0) { toast('הזן משקל'); return; }
-        store.update(s => {
-          s.weightLog = s.weightLog.filter(w => w.date !== date);
-          s.weightLog.push({ date, kg: C.round(kg, 1) });
-          s.weightLog.sort((a, b) => a.date.localeCompare(b.date));
-          s.profile.weightKg = s.weightLog[s.weightLog.length - 1].kg;
-          if (s.profile.goalStartWeightKg == null) s.profile.goalStartWeightKg = s.weightLog[0].kg;
-        });
+        // force: an explicit weigh-in is recorded even if the number is unchanged
+        store.update(s => { setWeight(s, kg, { date, force: true }); });
         haptic(14);
         close();
         toast('נרשם');
@@ -381,12 +408,26 @@ function weightCard(host) {
         <div class="list__meta" dir="ltr">${C.fmtDMY(w.date)}</div>
       </div>
       ${d != null ? `<span class="tag ${d >= 0 ? 'tag--ok' : 'tag--warn'}" dir="ltr">${d >= 0 ? '+' : '−'}${C.fmtKg(Math.abs(d))}</span>` : ''}`;
-    list.appendChild(swipeRow(r, () => {
+    // visible delete + undo; profile.weightKg must follow the log, never outlive it
+    list.appendChild(deletableRow(r, () => {
+      const removed = { ...w };
       store.update(s => {
         s.weightLog = s.weightLog.filter(x => x.date !== w.date);
-        if (s.weightLog.length) s.profile.weightKg = s.weightLog[s.weightLog.length - 1].kg;
+        syncWeightFromLog(s);
       });
-    }));
+      haptic(16);
+      toast(`נמחקה השקילה ${C.fmtKg(removed.kg)} ק״ג`, {
+        action: {
+          label: 'בטל',
+          fn: () => store.update(s => {
+            if (s.weightLog.some(x => x.date === removed.date)) return;
+            s.weightLog.push(removed);
+            s.weightLog.sort((a, b) => a.date.localeCompare(b.date));
+            syncWeightFromLog(s);
+          }),
+        },
+      });
+    }, { label: `מחק את השקילה מ-${C.fmtDMY(w.date)}` }));
   }
   card.appendChild(list);
   card.appendChild(addBtn);

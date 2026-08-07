@@ -310,7 +310,13 @@ select.input{
 .list__meta{font-size:var(--t-xs);color:var(--faint);margin-block-start:1px}
 .list__value{font-weight:700;font-variant-numeric:tabular-nums}
 
-.swipe{position:relative;overflow:hidden;border-radius:var(--r-md)}
+/* No corner radius: .swipe wraps a .list__item, and a rounded overflow clip ate
+   the ends of the row's separator line. The wrapper also makes every row the
+   :last-child of its own container, which killed .list__item's separator — so
+   the separator lives on the wrapper instead. Both only became visible once the
+   journal put six rows under each other. */
+.swipe{position:relative;overflow:hidden}
+.list>.swipe+.swipe{border-block-start:1px solid var(--line-soft)}
 .swipe__del{
   position:absolute;inset-block:0;inset-inline-start:0;
   width:88px;display:grid;place-items:center;
@@ -320,6 +326,33 @@ select.input{
 .swipe__body{position:relative;background:var(--surface);transition:transform .22s var(--ease);will-change:transform;padding-inline:2px}
 .swipe.is-open .swipe__body{transform:translateX(88px)}
 [dir="rtl"] .swipe.is-open .swipe__body{transform:translateX(88px)}
+
+/* ---------- visible per-row delete (never swipe-only) ---------- */
+.rowdel{
+  flex:none;
+  width:var(--tap);height:var(--tap);
+  margin-inline-end:-8px;
+  display:grid;place-items:center;
+  background:none;border:0;padding:0;
+  border-radius:var(--r-sm);
+  color:var(--faint);
+  cursor:pointer;
+  transition:color .15s var(--ease),background .15s var(--ease);
+}
+.rowdel svg{width:19px;height:19px}
+.rowdel:active{color:var(--bad);background:color-mix(in srgb,var(--bad) 15%,transparent)}
+@media (hover:hover){.rowdel:hover{color:var(--bad)}}
+
+/* ---------- journal (all logged days) ---------- */
+.daygroup{margin-block-end:14px}
+.daygroup:last-child{margin-block-end:0}
+.daygroup__head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+  margin-block-end:4px;
+}
+.daygroup__date{font-size:14px;font-weight:700}
+.daygroup__total{font-size:var(--t-xs);font-weight:700;font-variant-numeric:tabular-nums}
+.daygroup.is-today .daygroup__date{color:var(--accent)}
 
 /* ---------- chips / tags ---------- */
 .tag{

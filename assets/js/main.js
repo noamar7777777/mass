@@ -23,8 +23,60 @@ const barSub = document.getElementById('appbar-sub');
 const barBack = document.getElementById('appbar-back');
 const barActions = document.getElementById('appbar-actions');
 
-let lastTab = null;
+let lastRouteHash = null;
 let pendingRepaint = false;
+
+/* ------------------------------ scrolling -------------------------------- */
+
+/**
+ * The UA must not put us back where we were: the document scroller is SHARED by
+ * all five tabs (the screen's content is swapped inside it), so an offset
+ * restored from one tab lands you halfway down another.
+ *
+ * scrollRestoration is a property of the CURRENT session-history entry, not of
+ * the page — every hash navigation mints a fresh entry that starts out 'auto'.
+ * Setting it once at boot only protects the first entry, so we re-pin it on
+ * every route change.
+ */
+function pinScrollRestoration() {
+  try { if ('scrollRestoration' in history) history.scrollRestoration = 'manual'; }
+  catch { /* not supported — the re-assert loop below still covers us */ }
+}
+pinScrollRestoration();
+
+/**
+ * Send the (single, shared) document scroller back to the top on a route change.
+ *
+ * Bug reported 2026-08-07: "sometimes I land on the workout tab already scrolled
+ * to the middle". Root cause: iOS runs momentum scrolling off the main thread.
+ * A single synchronous scrollTo(0) issued while a fling is still coasting is
+ * overwritten when that fling lands — and since every tab shares one scroller,
+ * the old offset survives into the new screen (clamped to its height, i.e.
+ * "the middle"). One scrollTo is not a reset; holding the top for a few frames
+ * is. We stop the moment Noam actually touches the screen, so we never fight a
+ * deliberate scroll.
+ */
+const HOLD_FRAMES = 12;   // ~200ms at 60fps — longer than an iOS fling settle
+function resetScroll() {
+  pinScrollRestoration();
+  let frames = 0;
+  let cancelled = false;
+  const release = () => { cancelled = true; };
+  window.addEventListener('touchstart', release, { passive: true });
+  window.addEventListener('wheel', release, { passive: true });
+  const done = () => {
+    window.removeEventListener('touchstart', release);
+    window.removeEventListener('wheel', release);
+  };
+  const step = () => {
+    if (cancelled) { done(); return; }
+    if (window.scrollY !== 0) window.scrollTo(0, 0);
+    if (++frames < HOLD_FRAMES) requestAnimationFrame(step);
+    else done();
+  };
+  window.scrollTo(0, 0);
+  requestAnimationFrame(step);
+}
 
 /* ------------------------------- routing --------------------------------- */
 
@@ -82,7 +134,10 @@ function setActiveTab(tab) {
 function paint() {
   const route = parseRoute();
   const mod = TABS[route.tab] || TABS[DEFAULT_TAB];
-  const changedTab = route.tab !== lastTab;
+  // A repaint triggered by a store change is NOT a navigation. Keying the scroll
+  // reset off the tab alone used to yank any sub-route (the food library, the
+  // workout history) back to the top on every unrelated save.
+  const changedRoute = route.hash !== lastRouteHash;
 
   screen.dataset.self = '0';
   screen.innerHTML = '';
@@ -106,8 +161,8 @@ function paint() {
   void screen.offsetWidth;
   screen.classList.add('is-swap');
 
-  if (changedTab || route.parts.length) window.scrollTo({ top: 0 });
-  lastTab = route.tab;
+  if (changedRoute) resetScroll();
+  lastRouteHash = route.hash;
   pendingRepaint = false;
 }
 
@@ -143,6 +198,14 @@ async function boot() {
   if (!location.hash) location.replace(`#/${DEFAULT_TAB}`);
   window.addEventListener('hashchange', paint);
   paint();
+
+  // iOS convention: tapping the tab you are already on returns you to the top
+  // (no hashchange fires for an identical href, so paint() never runs).
+  document.getElementById('tabbar').addEventListener('click', e => {
+    const item = e.target.closest('.tabbar__item');
+    if (!item) return;
+    if (item.getAttribute('href') === location.hash) { e.preventDefault(); resetScroll(); }
+  });
 
   // charts are sized in pixels — re-measure on rotation
   let rt = null;

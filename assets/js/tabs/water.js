@@ -5,8 +5,9 @@
 import * as store from '../store.js';
 import * as C from '../calc.js';
 import { ringGauge, barChart } from '../chart.js';
+import { entryRow, renderJournal } from '../entries.js';
 import {
-  esc, elm, h, qs, qsa, toast, sheet, confirmSheet, swipeRow, emptyState,
+  esc, elm, h, qs, qsa, toast, sheet, confirmSheet, deletableRow, emptyState,
   chartSlot, haptic, num, fieldHtml, INT_ATTRS,
 } from '../ui.js';
 
@@ -24,6 +25,8 @@ function addWater(ml, label = '') {
     s.water[key].push({ id, ml, at: new Date().toISOString(), label });
   });
   haptic(14);
+  // The toast is a shortcut, not the escape hatch — every row in "היום" and in
+  // the journal carries a permanent delete button (entries.js).
   toast(`נוסף ${C.fmtInt(ml)} מ״ל`, {
     action: {
       label: 'בטל',
@@ -32,13 +35,6 @@ function addWater(ml, label = '') {
         if (!s.water[key].length) delete s.water[key];
       }),
     },
-  });
-}
-
-function removeEntry(key, id) {
-  store.update(s => {
-    s.water[key] = (s.water[key] || []).filter(e => e.id !== id);
-    if (!s.water[key].length) delete s.water[key];
   });
 }
 
@@ -222,28 +218,23 @@ function renderMain(host, ctx) {
   host.appendChild(scCard);
 
   /* --- today's log --- */
+  const todayEntries = state.water[key] || [];
   const logCard = elm('div', 'card');
   logCard.innerHTML = `<div class="card__head"><span class="card__title">היום</span>
-    <span class="card__title"><span dir="ltr">${(state.water[key] || []).length}</span> רשומות</span></div>`;
-  const entries = [...(state.water[key] || [])].reverse();
-  if (!entries.length) {
+    <span class="row" style="gap:8px;align-items:center">
+      <span class="xs faint"><span dir="ltr">${todayEntries.length}</span> רשומות</span>
+      <button class="btn btn--sm btn--quiet" type="button" data-journal>כל הימים ›</button>
+    </span></div>`;
+  qs('[data-journal]', logCard).addEventListener('click', () => ctx.navigate('#/water/log'));
+  if (!todayEntries.length) {
     logCard.appendChild(emptyState({
       icon: '💧', title: 'עוד לא שתית היום',
-      text: 'הקש על אחד הקיצורים למעלה — כל הקשה נרשמת מיד.',
+      text: 'הקש על אחד הקיצורים למעלה — כל הקשה נרשמת מיד, ואפשר למחוק אותה כאן בכל רגע.',
     }));
   } else {
     const list = elm('div', 'list');
-    for (const e of entries) {
-      const row = elm('div', 'list__item');
-      const time = new Date(e.at).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
-      row.innerHTML = `
-        <div class="list__main">
-          <div class="list__name">${esc(e.label || 'מים')}</div>
-          <div class="list__meta" dir="ltr">${esc(time)}</div>
-        </div>
-        <div class="list__value" style="color:${WATER}"><span dir="ltr">${C.fmtInt(e.ml)}</span> מ״ל</div>`;
-      list.appendChild(swipeRow(row, () => removeEntry(key, e.id)));
-    }
+    // newest first; every row carries a visible delete (entries.js)
+    for (const e of [...todayEntries].reverse()) list.appendChild(entryRow('water', key, e));
     logCard.appendChild(list);
   }
   host.appendChild(logCard);
@@ -302,11 +293,11 @@ function renderShortcuts(host, ctx) {
         </div>
         <button class="btn btn--sm btn--ghost" data-edit>ערוך</button>`;
       qs('[data-edit]', row).addEventListener('click', () => shortcutSheet(sc));
-      list.appendChild(swipeRow(row, async () => {
+      list.appendChild(deletableRow(row, async () => {
         if (await confirmSheet({ title: 'למחוק?', text: sc.label, ok: 'מחק', danger: true })) {
           store.update(s => { s.waterShortcuts = s.waterShortcuts.filter(x => x.id !== sc.id); });
         }
-      }));
+      }, { label: `מחק את הקיצור ${sc.label}` }));
     }
     card.appendChild(list);
   }
@@ -326,6 +317,7 @@ export default {
   id: 'water',
   render(host, route, ctx) {
     if (route.parts[0] === 'shortcuts') return renderShortcuts(host, ctx);
+    if (route.parts[0] === 'log') return renderJournal(host, 'water', ctx);
     return renderMain(host, ctx);
   },
 };
