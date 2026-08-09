@@ -5,22 +5,27 @@
    RTL policy for charts — two separate decisions, deliberately:
    • The Y-AXIS SCALE always sits on the RIGHT: that is where a Hebrew reader
      looks first, and it is what makes a chart "RTL correct".
-   • The TIME AXIS — decided by Noam, 2026-08-09.
-     The original build ran time LEFT → RIGHT on the argument that "up and to
-     the right" is the universal progress signal. Noam read the 7-day bars and
-     said it was backwards: in a Hebrew interface he scans right to left, so
-     the first bar his eye lands on must be the oldest day, and today must sit
-     where his eye finishes — on the LEFT.
-     TIME_RTL is now true: oldest on the right, newest on the left, everywhere.
+   • The TIME AXIS flows LEFT → RIGHT. RULED BY NOAM, 2026-08-09, after seeing
+     it flipped with real data on his phone:
+       "הגרפים התהפכו, זה אמור להיות הפוך. הפונקציה אמורה ללכת משמאל לימין."
+     Oldest on the LEFT, newest on the RIGHT — every chart, including weight
+     and per-exercise progress.
 
-     ONE flag, so the app can never disagree with itself. A chart whose days
-     run one way next to a chart whose days run the other is not a style
-     difference, it is a chart Noam will misread. Every chart takes an explicit
-     `timeRtl` override if a single one ever needs to opt out — that is the
-     one-word revert, and it must be argued for in a comment when used.
+     Recorded so nobody re-litigates it: a time axis is a NUMBER LINE, not a
+     line of text. x grows to the right whichever way you read, and "up and to
+     the right" is the learned signal for progress. RTL governs reading order
+     (which is why the y-axis scale sits on the right); it does not govern a
+     mathematical axis.
+
+     It was briefly flipped to true on a misread of an earlier remark from Noam
+     ("לדעתי הסדר הפוך… אני קצת מבולבל, שווה לתת הסתכלות") — a RESERVATION
+     inviting a look, not a decision. He looked, and decided the above.
+
+     ONE flag, so the app can never disagree with itself. Every chart accepts a
+     `timeRtl` override; using it must be argued for in a comment.
    ========================================================================== */
 
-export const TIME_RTL = true;
+export const TIME_RTL = false;
 
 const NS = 'http://www.w3.org/2000/svg';
 

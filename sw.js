@@ -9,9 +9,12 @@
 //                  wave B — per-100g food items, protein as a first-class field,
 //                           frequency+recency picker, schema v1→v2 migration.
 //                  Every one of those touches a precached file — hence the bump.
+// v5 (2026-08-10): time axis back to LEFT→RIGHT — Noam ruled on it after seeing
+//                  v4 with his real data. 7-day bars are now ONE solid bar per
+//                  day (the daily total), not one slice per logged meal.
 // An installed PWA is cache-first — a file that is not listed here, or a version
 // that is not bumped, means Noam's phone keeps running yesterday's app.
-const CACHE_VERSION = 'mass-v4';
+const CACHE_VERSION = 'mass-v5';
 
 const PRECACHE = [
   './',

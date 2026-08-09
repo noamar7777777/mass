@@ -973,7 +973,15 @@ def run(pw):
           page.evaluate("() => window.__mass.calc.today()") == "2026-08-09")
 
     # ================================================================
-    # 22. RTL TIME AXIS (wave A3) — oldest on the RIGHT, newest on the LEFT
+    # 22. TIME AXIS — oldest on the LEFT, newest on the RIGHT.
+    #
+    # Noam ruled on this after seeing it mirrored with his own data:
+    # "הגרפים התהפכו, זה אמור להיות הפוך. הפונקציה אמורה ללכת משמאל לימין."
+    # A time axis is a number line, not a line of text.
+    #
+    # Plus: ONE solid bar per day. The bars used to be sliced into a segment
+    # per logged meal — "אני לא מבין בכלל איך הוא עובד". The chart answers one
+    # question: how much that day, versus the goal.
     # ================================================================
     page.clock.set_fixed_time(datetime.datetime(2026, 8, 9, 12, 0, 0,
                                                 tzinfo=datetime.timezone.utc))
@@ -1003,8 +1011,8 @@ def run(pw):
         .map(t => ({x: +t.getAttribute('x'), label: t.textContent}));
       return labels;
     }""")
-    check("★ 22a. the 7-day WATER bars run right→left (oldest right, today left)",
-          BARS and len(BARS) == 7 and all(BARS[i]["x"] > BARS[i + 1]["x"] for i in range(6)),
+    check("★ 22a. the 7-day WATER bars run left→right (oldest left, today right)",
+          BARS and len(BARS) == 7 and all(BARS[i]["x"] < BARS[i + 1]["x"] for i in range(6)),
           BARS)
 
     page.goto(BASE + "#/food", wait_until="domcontentloaded")
@@ -1017,17 +1025,59 @@ def run(pw):
         .filter(t => t.getAttribute('font-size') === '10')
         .map(t => ({x: +t.getAttribute('x'), label: t.textContent}));
     }""")
-    check("★ 22b. the 7-day FOOD bars run right→left too",
-          FBARS and len(FBARS) == 7 and all(FBARS[i]["x"] > FBARS[i + 1]["x"] for i in range(6)),
+    check("★ 22b. the 7-day FOOD bars run left→right too",
+          FBARS and len(FBARS) == 7 and all(FBARS[i]["x"] < FBARS[i + 1]["x"] for i in range(6)),
           FBARS)
     check("22c. the flag is a single source of truth, overridable per chart",
           page.evaluate("""async () => {
             const m = await import('./assets/js/chart.js');
-            const rtl = m.barChart({bars:[{label:'א',total:1},{label:'ב',total:2}], width:200});
-            const ltr = m.barChart({bars:[{label:'א',total:1},{label:'ב',total:2}], width:200, timeRtl:false});
+            const dflt = m.barChart({bars:[{label:'א',total:1},{label:'ב',total:2}], width:200});
+            const flip = m.barChart({bars:[{label:'א',total:1},{label:'ב',total:2}], width:200, timeRtl:true});
             const xs = s => [...s.querySelectorAll('text')].filter(t=>t.getAttribute('font-size')==='10').map(t=>+t.getAttribute('x'));
-            const a = xs(rtl), b = xs(ltr);
-            return m.TIME_RTL === true && a[0] > a[1] && b[0] < b[1];
+            const a = xs(dflt), b = xs(flip);
+            return m.TIME_RTL === false && a[0] < a[1] && b[0] > b[1];
+          }"""))
+
+    # ★ 22d. ONE bar per day. A rect count that tracks the number of MEALS is
+    # the exact defect Noam reported — six entries must not draw six bands.
+    page.evaluate("""() => {
+      const C = window.__mass.calc, S = window.__mass.store;
+      S.update(s => {
+        const k = C.today();
+        // six separate meals on one day: the shape that produced the striping
+        s.food[k] = [200,300,150,420,260,180].map((kcal,i) =>
+          ({id:'m'+i, name:'ארוחה '+i, kcal, protein:10, at:new Date().toISOString()}));
+      });
+    }""")
+    page.wait_for_timeout(400)
+    page.goto(BASE + "#/food", wait_until="domcontentloaded")
+    page.wait_for_timeout(1000)
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-22-food-one-bar.png"), full_page=True)
+    SHAPE = page.evaluate("""() => {
+      const svg = [...document.querySelectorAll('#screen .chart')].pop();
+      if (!svg) return null;
+      const rects = [...svg.querySelectorAll('rect')];
+      // the track rect behind every bar is the full inner height; value rects
+      // are everything else. Group the value rects by x to count bands per day.
+      const byX = {};
+      for (const r of rects) {
+        const fill = r.getAttribute('fill') || '';
+        if (fill.startsWith('rgba(255,255,255')) continue;   // track
+        const x = Math.round(+r.getAttribute('x'));
+        byX[x] = (byX[x] || 0) + 1;
+      }
+      const today = Math.max(...Object.keys(byX).map(Number));
+      return {perDay: Object.values(byX), maxBands: Math.max(...Object.values(byX)),
+              todayBands: byX[today]};
+    }""")
+    check("🔑 ★ 22d. six meals in a day draw ONE bar, not six slices",
+          SHAPE and SHAPE["maxBands"] == 1 and SHAPE["todayBands"] == 1, SHAPE)
+    check("22e. the bar still shows the day's TOTAL against the goal line",
+          page.evaluate("""() => {
+            const svg = [...document.querySelectorAll('#screen .chart')].pop();
+            const txt = [...svg.querySelectorAll('text')].map(t=>t.textContent);
+            // 200+300+150+420+260+180 = 1510 -> "1.5k"
+            return txt.includes('1.5k') && txt.includes('יעד');
           }"""))
 
     # ================================================================

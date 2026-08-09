@@ -523,15 +523,21 @@ function renderMain(host, ctx) {
   if (days.some(d => (state.food[d] || []).length)) {
     const card = elm('div', 'card');
     card.innerHTML = `<div class="card__head"><span class="card__title">7 הימים האחרונים</span></div>`;
+    // ONE solid bar per day — the day's total against the goal line.
+    //
+    // Reported 2026-08-09: "הוא מרכיב לי מוזר, אני לא מבין בכלל איך הוא עובד.
+    // אני אמור לראות את השבוע האחרון מבחינת קלוריות."  The bars used to be
+    // sliced into one segment per logged meal, so a day with six entries came
+    // out as six stacked bands of the same colour. That encodes information
+    // nobody asked for (how many times he opened the app) in the visual channel
+    // reserved for the only question the chart exists to answer: how much did
+    // I eat that day, versus target. Slices out; the sum stays.
     card.appendChild(chartSlot(w => barChart({
-      bars: days.map(d => {
-        const list = state.food[d] || [];
-        return {
-          label: C.dowHe(d),
-          total: list.reduce((s, e) => s + (e.kcal || 0), 0),
-          segments: list.map((e, i) => ({ value: e.kcal || 0, color: FOOD })),
-        };
-      }),
+      bars: days.map(d => ({
+        label: C.dowHe(d),
+        total: (state.food[d] || []).reduce((s, e) => s + (e.kcal || 0), 0),
+        color: FOOD,
+      })),
       goal: t.kcal || null,
       width: w, height: 138, color: FOOD,
       fmt: n => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(Math.round(n))),
