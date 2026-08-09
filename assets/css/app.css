@@ -67,6 +67,14 @@ body{
   -webkit-text-size-adjust:100%;
   overscroll-behavior-y:none;
   -webkit-tap-highlight-color:transparent;
+
+  /* C3 — bug reported 2026-08-09: a double tap zoomed the page.
+     `manipulation` switches OFF the browser's 300ms double-tap-to-zoom
+     gesture and nothing else: panning and PINCH-ZOOM both keep working.
+     Pinch zoom is an accessibility guarantee — it is never taken away, and
+     the viewport meta deliberately carries no maximum-scale / user-scalable.
+     Applied at the root so every future screen inherits it. */
+  touch-action:manipulation;
 }
 
 h1,h2,h3,h4,p,figure{margin:0}
@@ -566,6 +574,39 @@ select.input{
 .suggest__name{flex:1;font-weight:600;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .suggest__vals{font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 
+/* ---------- food picker chips (B4) ----------
+   Target: a common meal is logged in two touches. Chips wrap instead of
+   scrolling sideways — a horizontal strip hides everything past the third
+   item, and hidden options are options Noam will not use. */
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-block-start:10px}
+.chip{
+  display:flex;flex-direction:column;align-items:flex-start;gap:1px;
+  position:relative;
+  min-height:46px;
+  padding:7px 11px;
+  background:var(--surface-2);
+  border:1px solid var(--line);
+  border-radius:var(--r-md);
+  color:var(--text);
+  cursor:pointer;
+  text-align:start;
+  transition:transform .12s var(--ease),border-color .15s;
+  max-width:100%;
+}
+.chip:active{transform:scale(.97);border-color:var(--food)}
+.chip__name{font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px}
+.chip__meta{font-size:11px;color:var(--muted)}
+.chip--weighed{border-style:dashed}   /* needs a portion before it can be added */
+.chip__unit{font-size:10.5px;color:var(--faint);font-weight:600;margin-inline-start:4px}
+/* a food whose protein was never filled in — a dot, not an alarm */
+.chip__flag{position:absolute;inset-block-start:5px;inset-inline-end:6px;color:var(--warn);font-size:13px;line-height:1}
+
+.tag--once{background:var(--surface-3);color:var(--faint)}
+.seg__n{opacity:.6;font-size:10.5px;margin-inline-start:3px}
+
+/* B2 catch-up: an input per row, sized for a two-digit number and a thumb */
+.protein-fill{min-height:var(--tap);padding-inline:6px;font-size:15px;font-weight:700}
+
 /* ---------- score / calendar ---------- */
 .rank{display:flex;align-items:center;gap:12px}
 .rank__name{font-size:var(--t-lg);font-weight:800}
@@ -613,6 +654,47 @@ select.input{
   color:#F4E3BE;
 }
 .note__icon{flex:none}
+
+/* ---------- day boundary (A1) ----------
+   Shown only in the after-midnight window, where the logical day and the wall
+   calendar disagree. Calm, not alarming: this is information, not a warning. */
+.daynote{
+  display:flex;gap:9px;align-items:flex-start;
+  padding:10px 12px;
+  margin-block-end:12px;
+  border-radius:var(--r-md);
+  font-size:var(--t-xs);line-height:1.55;
+  background:color-mix(in srgb,var(--water) 9%,var(--surface-2));
+  border:1px solid color-mix(in srgb,var(--water) 26%,transparent);
+  color:var(--muted);
+}
+.daynote b{color:var(--text);font-weight:700}
+.daynote__icon{flex:none;font-size:14px;line-height:1.35}
+
+/* the quiet, always-on half: which day the "today" card is writing into */
+.card__title--sub{
+  font-weight:600;color:var(--faint);font-size:var(--t-xs);
+  margin-inline-start:6px;
+}
+
+/* ---------- per-exercise note (C1) ---------- */
+.exnote{
+  font-size:var(--t-xs);line-height:1.5;
+  color:var(--muted);
+  background:var(--surface-2);
+  border-inline-start:2px solid var(--workout);
+  border-radius:var(--r-sm);
+  padding:7px 9px;
+  margin-block-end:10px;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.exnote--prev{border-inline-start-color:var(--line);color:var(--faint)}
+/* the button is small; the "there is a note here" signal must not be */
+.exnote__btn{width:36px;height:36px;color:var(--faint);flex:none}
+.exnote__btn svg{width:19px;height:19px}
+.exnote__btn.is-on{color:var(--workout)}
+.exnote__input{min-height:64px;resize:none}
 
 .verdict{font-size:14.5px;font-weight:700;line-height:1.5;margin-block-start:10px}
 .verdict.ok{color:var(--ok)}

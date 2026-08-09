@@ -538,15 +538,33 @@ function renderSettings(host, ctx) {
 
   /* preferences */
   const prefs = elm('div', 'card');
+  const curHour = state.profile.dayStartHour ?? C.DEFAULT_DAY_START_HOUR;
+  const hourOpts = [];
+  for (let hh = 0; hh <= C.MAX_DAY_START_HOUR; hh++) {
+    hourOpts.push(`<option value="${hh}"${hh === curHour ? ' selected' : ''}>${C.fmtHour(hh)}</option>`);
+  }
   prefs.innerHTML = `
     <div class="card__head"><span class="card__title">העדפות</span></div>
-    ${fieldHtml({ label: 'טיימר מנוחה (שניות)', id: 'p-rest', value: state.profile.restSeconds ?? 90, attrs: INT_ATTRS })}`;
+    ${fieldHtml({ label: 'טיימר מנוחה (שניות)', id: 'p-rest', value: state.profile.restSeconds ?? 90, attrs: INT_ATTRS })}
+    <label class="field" style="margin-block-start:14px">
+      <span class="field__label">תחילת יום</span>
+      <select class="input" id="p-daystart" dir="ltr">${hourOpts.join('')}</select>
+    </label>
+    <p class="xs faint" style="line-height:1.6">
+      היום באפליקציה מתחיל בשעה הזו, לא בחצות. כל מה שתרשום לפניה נכנס ליום הקודם —
+      כדי שארוחה בשתיים בלילה תיספר ליום שעדיין לא נגמר בשבילך.
+      <b>00:00</b> = לפי הלוח, בלי גבול. משנה את התצוגה בלבד: שום רישום קיים לא נמחק.</p>`;
   const saveP = elm('button', 'btn btn--ghost btn--block btn--sm', 'שמור');
   saveP.type = 'button';
   saveP.style.marginBlockStart = '12px';
   saveP.addEventListener('click', () => {
     const v = num(qs('#p-rest', prefs).value);
-    if (v && v > 0) { store.update(s => { s.profile.restSeconds = Math.round(v); }); toast('נשמר'); }
+    const hour = Math.round(num(qs('#p-daystart', prefs).value) ?? C.DEFAULT_DAY_START_HOUR);
+    store.update(s => {
+      if (v && v > 0) s.profile.restSeconds = Math.round(v);
+      s.profile.dayStartHour = hour;
+    });
+    toast(hour > 0 ? `נשמר · היום מתחיל ב-${C.fmtHour(hour)}` : 'נשמר · היום מתחיל בחצות');
   });
   prefs.appendChild(saveP);
   host.appendChild(prefs);

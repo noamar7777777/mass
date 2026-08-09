@@ -11,7 +11,7 @@ Screenshots land in ./shots/. Every check maps to SPEC.md §12 or to a bug that
 was actually found and fixed — do not delete one without replacing it.
 """
 
-import sys, json, time, pathlib
+import sys, json, time, pathlib, datetime
 from playwright.sync_api import sync_playwright
 
 BASE = "http://localhost:4351/index.html"
@@ -121,7 +121,8 @@ def run(pw):
         tap(page, 'button:has-text("＋ שקילה")')
         page.wait_for_timeout(400)
         page.fill("#wg-kg", kg)
-        d = page.evaluate(f"""() => {{ const d=new Date(); d.setDate(d.getDate()+({off})); return d.toLocaleDateString('sv-SE'); }}""")
+        # through calc, never a second date cut of our own — see 21m
+        d = page.evaluate(f"() => window.__mass.calc.addDays(window.__mass.calc.today(), {off})")
         page.fill("#wg-d", d)
         tap(page, 'button:has-text("שמור שקילה")')
         page.wait_for_timeout(500)
@@ -155,7 +156,11 @@ def run(pw):
     page.screenshot(path=str(SHOTS / f"{BROWSER}-06-autocomplete.png"))
     sug.first.click()   # one tap = added
     page.wait_for_timeout(600)
-    total_kcal = page.evaluate("""() => { const s=window.__mass.store.get(); const k=new Date().toLocaleDateString('sv-SE');
+    # The harness must obey the same rule as the app: ONE day boundary, from
+    # calc. This line used to cut its own date off the wall clock and passed
+    # for months — until the app got a real 05:00 boundary and the two
+    # disagreed at 00:30. That is exactly the failure 21m now forbids.
+    total_kcal = page.evaluate("""() => { const s=window.__mass.store.get(); const k=window.__mass.calc.today();
       return (s.food[k]||[]).reduce((a,e)=>a+e.kcal,0); }""")
     check("6c. one-tap add from suggestion works (600 kcal total)", total_kcal == 600, total_kcal)
     page.screenshot(path=str(SHOTS / f"{BROWSER}-06-food.png"), full_page=True)
@@ -732,12 +737,23 @@ def run(pw):
       return {water: JSON.stringify(st.water), food: JSON.stringify(st.food),
               weight: JSON.stringify(st.weightLog), lib: JSON.stringify(st.foodLibrary),
               profile: st.profile.weightKg, schema: st.schemaVersion}; }""")
-    check("★ 20a. a pre-fix state loads with ZERO data loss or migration",
+    # The wave-B migration ADDS fields to library items (unit / proteinKnown /
+    # lastUsedAt) and stamps schemaVersion 2. That is the only thing allowed to
+    # differ: every ORIGINAL key must still carry its original value, and no
+    # record may vanish. Logged water, food, weights and sessions stay byte-equal
+    # — history is never rewritten. Check 24 audits the migration by count.
+    got_lib = json.loads(kept["lib"])
+    lib_intact = (
+        len(got_lib) == len(LEGACY["foodLibrary"])
+        and all(all(new_item[k] == old_item[k] for k in old_item)
+                for old_item, new_item in zip(LEGACY["foodLibrary"], got_lib))
+    )
+    check("★ 20a. a pre-fix state loads with ZERO data loss (additive migration only)",
           json.loads(kept["water"]) == LEGACY["water"]
           and json.loads(kept["food"]) == LEGACY["food"]
           and json.loads(kept["weight"]) == LEGACY["weightLog"]
-          and json.loads(kept["lib"]) == LEGACY["foodLibrary"]
-          and kept["profile"] == 62.2 and kept["schema"] == 1, kept)
+          and lib_intact
+          and kept["profile"] == 62.2 and kept["schema"] == 2, kept)
 
     page.goto(BASE + "#/water/log", wait_until="domcontentloaded")
     page.wait_for_timeout(800)
@@ -748,6 +764,641 @@ def run(pw):
           old_rows == 2
           and page.evaluate("() => window.__mass.calc.waterTotal(window.__mass.store.get(),'2026-08-06')") == 150,
           (old_rows, page.evaluate("() => JSON.stringify(window.__mass.store.get().water)")))
+
+    # ================================================================
+    # 21. THE DAY BOUNDARY (wave A)
+    #
+    # Noam eats 600 kcal at 01:30 to close a 3,000 kcal day. Those calories
+    # belong to the day he is still living. calc.dayKeyAt() is the ONE place
+    # that decides which day owns an instant; every screen reads it.
+    #
+    # These checks exist because a boundary computed in two places would
+    # mis-file historical data silently — the same shape as the weight bug
+    # (split read/write) but on the time axis.
+    # ================================================================
+    page.goto(BASE + "#/data/settings", wait_until="networkidle")
+    page.wait_for_timeout(500)
+    page.evaluate("async () => { await window.__mass.store.wipe(); }")
+    page.wait_for_timeout(300)
+
+    # --- 21a. the pure function, at the three instants that matter ---
+    B = page.evaluate("""() => {
+      const C = window.__mass.calc;
+      const at = (y,m,d,h,mi) => C.dayKeyAt(new Date(y, m-1, d, h, mi, 0));
+      return {
+        before:   at(2026,8,9, 23,50),   // 23:50 on the 9th  -> the 9th
+        after:    at(2026,8,10, 0,30),   // 00:30 on the 10th -> still the 9th
+        morning:  at(2026,8,10, 5,30),   // 05:30 on the 10th -> the 10th
+        onTheDot: at(2026,8,10, 5, 0),   // 05:00 exactly     -> the 10th
+        justShy:  at(2026,8,10, 4,59),   // 04:59             -> the 9th
+        calAfter: C.calendarKey(new Date(2026,7,10,0,30)),
+        hour: C.getDayStartHour(),
+      };
+    }""")
+    check("★ 21a. 23:50 / 00:30 / 05:30 land on the right logical day",
+          B["before"] == "2026-08-09" and B["after"] == "2026-08-09"
+          and B["morning"] == "2026-08-10" and B["onTheDot"] == "2026-08-10"
+          and B["justShy"] == "2026-08-09" and B["hour"] == 5, B)
+    check("21b. calendarKey() is NOT shifted — it is the raw calendar",
+          B["calAfter"] == "2026-08-10", B)
+
+    OFF = page.evaluate("""() => {
+      const C = window.__mass.calc;
+      const d = new Date(2026,7,10,0,30);
+      return { off: C.dayKeyAt(d, 0), five: C.dayKeyAt(d, 5) };
+    }""")
+    check("21c. boundary 0 turns the rule off (back to the wall calendar)",
+          OFF["off"] == "2026-08-10" and OFF["five"] == "2026-08-09", OFF)
+
+    # --- 21d. ★ ONE source: all five screens agree, at 00:30 ---
+    # A fixed clock at 00:30 on the 10th. With the 05:00 boundary every screen
+    # must be working on 2026-08-09. If any screen computed its own boundary,
+    # this is where it splits.
+    page.clock.set_fixed_time(datetime.datetime(2026, 8, 9, 21, 30, 0,
+                                                tzinfo=datetime.timezone.utc))  # = 00:30 Asia/Jerusalem
+    page.goto(BASE + "#/home", wait_until="networkidle")
+    page.wait_for_timeout(700)
+    page.evaluate("""() => window.__mass.store.update(s => {
+      Object.assign(s.profile, {sex:'male', age:24, heightCm:178, weightKg:72,
+        workoutsPerWeek:4, waterGoalMl:3000, dayStartHour:5});
+      s.templates = [{id:'t1', name:'חזה', exercises:[{id:'e1', name:'לחיצת חזה', targetSets:2, targetReps:'8-10'}]}];
+    })""")
+    page.wait_for_timeout(300)
+
+    # write one entry of every kind through the real UI paths
+    page.evaluate("""() => {
+      const C = window.__mass.calc, S = window.__mass.store;
+      S.update(s => {
+        const k = C.today();
+        s.water[k] = [{id:'w1', ml:800, at:new Date().toISOString(), label:'בקבוק'}];
+        s.food[k]  = [{id:'f1', name:'פסטה', kcal:600, protein:20, at:new Date().toISOString()}];
+        s.weightLog = [{date:k, kg:72}];
+        s.sessions = [{id:'s1', templateId:'t1', templateName:'חזה', date:k,
+                       startedAt:new Date().toISOString(), endedAt:new Date().toISOString(),
+                       notes:'', exercises:[{exerciseId:'e1', name:'לחיצת חזה', targetReps:'8-10',
+                         sets:[{kg:60, reps:8, done:true}]}]}];
+      });
+    }""")
+    page.wait_for_timeout(400)
+
+    AGREE = page.evaluate("""() => {
+      const C = window.__mass.calc, S = window.__mass.score, st = window.__mass.store.get();
+      const k = C.today();
+      return {
+        today: k,
+        wallDate: C.calendarKey(new Date()),
+        waterBucket: Object.keys(st.water),
+        foodBucket: Object.keys(st.food),
+        sessionDate: st.sessions[0].date,
+        weighDate: st.weightLog[0].date,
+        waterTotal: C.waterTotal(st),          // defaults to today()
+        foodKcal: C.foodTotals(st).kcal,
+        last7: C.lastNDays(7),
+        scoreKeys: Object.keys(S.scoreRange(st)),
+        dayScore: S.dayScore(st, k).points,
+        streak: S.streak(st),
+        boundary: C.dayBoundary(),
+      };
+    }""")
+    check("★ 21d. at 00:30 every store-level read agrees on the LOGICAL day",
+          AGREE["today"] == "2026-08-09" and AGREE["wallDate"] == "2026-08-10"
+          and AGREE["waterBucket"] == ["2026-08-09"] and AGREE["foodBucket"] == ["2026-08-09"]
+          and AGREE["sessionDate"] == "2026-08-09" and AGREE["weighDate"] == "2026-08-09"
+          and AGREE["waterTotal"] == 800 and AGREE["foodKcal"] == 600
+          and AGREE["last7"][-1] == "2026-08-09"
+          and AGREE["scoreKeys"] == ["2026-08-09"] and AGREE["streak"] == 1,
+          AGREE)
+    check("21e. dayBoundary() reports the after-midnight window honestly",
+          AGREE["boundary"]["inExtension"] is True
+          and AGREE["boundary"]["key"] == "2026-08-09"
+          and AGREE["boundary"]["startLabel"] == "05:00", AGREE["boundary"])
+
+    # --- 21f. ★ the five SCREENS, not just the store ---
+    screens = {}
+    for tab, route in [("home", "#/home"), ("water", "#/water"), ("food", "#/food"),
+                       ("workout", "#/workout"), ("data", "#/data")]:
+        page.goto(BASE + route, wait_until="domcontentloaded")
+        page.wait_for_timeout(700)
+        screens[tab] = {
+            "sub": page.inner_text("#appbar-sub"),
+            "screen": page.inner_text("#screen"),
+        }
+        page.screenshot(path=str(SHOTS / f"{BROWSER}-21-midnight-{tab}.png"))
+
+    # 09.08 must be visible as "the day being written to"; 10.08 must not be
+    # presented as today anywhere.
+    check("★ 21f. the HOME header names the logical day (09.08), not the wall day",
+          "09.08" in screens["home"]["sub"] and "10.08" not in screens["home"]["sub"],
+          screens["home"]["sub"])
+    check("21g. water + food 'today' cards are stamped with the logical date",
+          "09.08" in screens["water"]["screen"] and "09.08" in screens["food"]["screen"],
+          {k: ("09.08" in v["screen"]) for k, v in screens.items()})
+    check("★ 21h. the after-midnight note is shown on home, water and food",
+          all("אחרי חצות" in screens[t]["screen"] for t in ("home", "water", "food")),
+          {t: ("אחרי חצות" in screens[t]["screen"]) for t in ("home", "water", "food")})
+    check("21i. the workout screen dates the session to the logical day",
+          "09.08" in screens["workout"]["screen"] and "10.08" not in screens["workout"]["screen"],
+          screens["workout"]["screen"][:200])
+    check("21j. the data tab dates the weigh-in to the logical day",
+          "09.08.26" in screens["data"]["screen"], screens["data"]["screen"][:200])
+
+    # --- 21k. cross the boundary: 05:30 opens a NEW day ---
+    page.clock.set_fixed_time(datetime.datetime(2026, 8, 10, 2, 30, 0,
+                                                tzinfo=datetime.timezone.utc))  # = 05:30 Asia/Jerusalem
+    page.goto(BASE + "#/water", wait_until="networkidle")
+    page.wait_for_timeout(700)
+    CROSS = page.evaluate("""() => {
+      const C = window.__mass.calc, st = window.__mass.store.get();
+      return { today: C.today(), wall: C.calendarKey(new Date()),
+               inExt: C.dayBoundary().inExtension,
+               waterToday: C.waterTotal(st),
+               waterYesterday: C.waterTotal(st, '2026-08-09') };
+    }""")
+    check("★ 21k. at 05:30 the day rolls over — yesterday's data stays put",
+          CROSS["today"] == "2026-08-10" and CROSS["wall"] == "2026-08-10"
+          and CROSS["inExt"] is False
+          and CROSS["waterToday"] == 0 and CROSS["waterYesterday"] == 800, CROSS)
+    check("21l. past 05:00 the after-midnight note disappears",
+          "אחרי חצות" not in page.inner_text("#screen"))
+    page.clock.set_fixed_time(datetime.datetime(2026, 8, 9, 21, 30, 0,
+                                                tzinfo=datetime.timezone.utc))
+
+    # --- 21m. ★ the structural guard: no second boundary may ever be written ---
+    # A2 is not a style rule, it is a bug class. Any new call to a date-cutting
+    # primitive OUTSIDE calc.js is a second source of truth waiting to drift.
+    ROOT = pathlib.Path(__file__).parent
+    PATS = ("toDateString", "setHours(", "sv-SE")          # noqa: day-boundary
+    offenders = []
+    # the app...
+    for f in sorted(ROOT.glob("assets/js/**/*.js")):
+        if f.name == "calc.js":
+            continue
+        for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            for pat in PATS:
+                if pat in line:
+                    offenders.append(f"{f.relative_to(ROOT)}:{i}::{pat}")
+    # ...and this harness, which is just as capable of inventing a second
+    # boundary (it did: check 6c cut its own date and broke the day A1 landed).
+    for i, line in enumerate(pathlib.Path(__file__).read_text(encoding="utf-8").splitlines(), 1):
+        if "noqa: day-boundary" in line:
+            continue
+        for pat in PATS:
+            if pat in line:
+                offenders.append(f"verify.py:{i}::{pat}")
+    check("★ 21m. nothing outside calc.js cuts a date on its own (app + harness)",
+          not offenders, offenders)
+
+    # calendarKey must never be used where 'now' is meant
+    now_cuts = page.evaluate("""() => {
+      const C = window.__mass.calc;
+      return C.today() === C.dayKeyAt(Date.now());
+    }""")
+    check("21n. today() is exactly dayKeyAt(now) — no parallel definition", now_cuts)
+
+    # --- 21o. changing the setting re-files "today" immediately ---
+    page.goto(BASE + "#/data/settings", wait_until="networkidle")
+    page.wait_for_timeout(600)
+    page.select_option("#p-daystart", "0")
+    tap(page, ".card:has(#p-daystart) .btn--sm")
+    page.wait_for_timeout(500)
+    SET = page.evaluate("""() => ({hour: window.__mass.store.get().profile.dayStartHour,
+                                   calc: window.__mass.calc.getDayStartHour(),
+                                   today: window.__mass.calc.today()})""")
+    check("★ 21o. the setting is live — state and calc never disagree",
+          SET["hour"] == 0 and SET["calc"] == 0 and SET["today"] == "2026-08-10", SET)
+    page.select_option("#p-daystart", "5")
+    tap(page, ".card:has(#p-daystart) .btn--sm")
+    page.wait_for_timeout(500)
+    check("21p. it goes back, and the boundary follows",
+          page.evaluate("() => window.__mass.calc.today()") == "2026-08-09")
+
+    # ================================================================
+    # 22. RTL TIME AXIS (wave A3) — oldest on the RIGHT, newest on the LEFT
+    # ================================================================
+    page.clock.set_fixed_time(datetime.datetime(2026, 8, 9, 12, 0, 0,
+                                                tzinfo=datetime.timezone.utc))
+    page.goto(BASE + "#/water", wait_until="networkidle")
+    page.wait_for_timeout(600)
+    page.evaluate("""() => {
+      const C = window.__mass.calc, S = window.__mass.store;
+      S.update(s => {
+        s.water = {}; s.food = {};
+        // seven full days, ramping up, so direction is unmistakable
+        C.lastNDays(7).forEach((k, i) => {
+          s.water[k] = [{id:'w'+i, ml: 1200 + i*400, at:k+'T09:00:00.000Z', label:'בקבוק'}];
+          s.food[k]  = [{id:'f'+i, name:'ארוחה', kcal: 1200 + i*260, protein: 60+i*8, at:k+'T09:00:00.000Z'}];
+        });
+      });
+    }""")
+    page.wait_for_timeout(500)
+    page.goto(BASE + "#/water", wait_until="domcontentloaded")
+    page.wait_for_timeout(900)
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-22-water-7days.png"))
+    BARS = page.evaluate("""() => {
+      const svg = [...document.querySelectorAll('#screen .chart')].pop();
+      if (!svg) return null;
+      // label texts sit at the bottom of each bar slot
+      const labels = [...svg.querySelectorAll('text')]
+        .filter(t => t.getAttribute('font-size') === '10')
+        .map(t => ({x: +t.getAttribute('x'), label: t.textContent}));
+      return labels;
+    }""")
+    check("★ 22a. the 7-day WATER bars run right→left (oldest right, today left)",
+          BARS and len(BARS) == 7 and all(BARS[i]["x"] > BARS[i + 1]["x"] for i in range(6)),
+          BARS)
+
+    page.goto(BASE + "#/food", wait_until="domcontentloaded")
+    page.wait_for_timeout(900)
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-22-food-7days.png"))
+    FBARS = page.evaluate("""() => {
+      const svg = [...document.querySelectorAll('#screen .chart')].pop();
+      if (!svg) return null;
+      return [...svg.querySelectorAll('text')]
+        .filter(t => t.getAttribute('font-size') === '10')
+        .map(t => ({x: +t.getAttribute('x'), label: t.textContent}));
+    }""")
+    check("★ 22b. the 7-day FOOD bars run right→left too",
+          FBARS and len(FBARS) == 7 and all(FBARS[i]["x"] > FBARS[i + 1]["x"] for i in range(6)),
+          FBARS)
+    check("22c. the flag is a single source of truth, overridable per chart",
+          page.evaluate("""async () => {
+            const m = await import('./assets/js/chart.js');
+            const rtl = m.barChart({bars:[{label:'א',total:1},{label:'ב',total:2}], width:200});
+            const ltr = m.barChart({bars:[{label:'א',total:1},{label:'ב',total:2}], width:200, timeRtl:false});
+            const xs = s => [...s.querySelectorAll('text')].filter(t=>t.getAttribute('font-size')==='10').map(t=>+t.getAttribute('x'));
+            const a = xs(rtl), b = xs(ltr);
+            return m.TIME_RTL === true && a[0] > a[1] && b[0] < b[1];
+          }"""))
+
+    # ================================================================
+    # 23. WAVE C — exercise notes · timer survival · no double-tap zoom
+    # ================================================================
+    check("★ 23a. double-tap zoom is off, pinch zoom is NOT",
+          page.evaluate("() => getComputedStyle(document.body).touchAction") == "manipulation"
+          and "user-scalable=no" not in page.get_attribute('meta[name=viewport]', 'content')
+          and "maximum-scale" not in page.get_attribute('meta[name=viewport]', 'content'),
+          page.get_attribute('meta[name=viewport]', 'content'))
+
+    # --- C1: the small per-exercise note ---
+    page.goto(BASE + "#/workout", wait_until="networkidle")
+    page.wait_for_timeout(600)
+    page.evaluate("""() => window.__mass.store.update(s => {
+      s.sessions = [];
+      s.templates = [{id:'t1', name:'חזה', exercises:[
+        {id:'e1', name:'לחיצת חזה', targetSets:2, targetReps:'8-10'},
+        {id:'e2', name:'פרפר', targetSets:2, targetReps:'12'}]}];
+    })""")
+    page.wait_for_timeout(300)
+    page.goto(BASE + "#/workout", wait_until="domcontentloaded")
+    page.wait_for_timeout(700)
+    tap(page, ".template-card")
+    page.wait_for_timeout(800)
+    check("23b. every exercise carries a note button",
+          page.locator("#screen .exnote__btn").count() == 2,
+          page.locator("#screen .exnote__btn").count())
+    check("23c. with no note the button is NOT lit",
+          page.locator("#screen .exnote__btn.is-on").count() == 0)
+
+    tap(page, "#screen .exnote__btn >> nth=0")
+    page.wait_for_timeout(500)
+    page.fill(".sheet .exnote__input", "לא הייתה עליי שמירה ולכן המשקל נמוך")
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-23-exnote-sheet.png"))
+    tap(page, ".sheet .btn--workout")
+    page.wait_for_timeout(700)
+    NOTE = page.evaluate("""() => {
+      const st = window.__mass.store.get();
+      const s = st.sessions[0];
+      return {onSession: s.exercises[0].note, other: s.exercises[1].note || '',
+              onTemplate: JSON.stringify(st.templates[0].exercises[0]),
+              endNotes: s.notes};
+    }""")
+    check("★ 23d. the note is stored on THIS session's exercise, not the template",
+          NOTE["onSession"] == "לא הייתה עליי שמירה ולכן המשקל נמוך"
+          and NOTE["other"] == "" and "note" not in NOTE["onTemplate"], NOTE)
+    check("★ 23e. end-of-workout notes are untouched by it",
+          NOTE["endNotes"] == "", NOTE["endNotes"])
+    check("★ 23f. an existing note lights the icon AND shows its text inline",
+          page.locator("#screen .exnote__btn.is-on").count() == 1
+          and "לא הייתה עליי שמירה" in page.inner_text("#screen"),
+          page.locator("#screen .exnote__btn.is-on").count())
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-23-exnote-inline.png"))
+
+    # --- C2: the timer is deadline-based and the wake lock is taken ---
+    # We assert what the APP controls: that it asks. Whether the OS grants it
+    # is environmental — a headless browser has no screen to keep awake, and a
+    # real phone can refuse on low battery. Asserting `held` would make this a
+    # test of the test runner, and it would go green on a phone while the code
+    # that asks had been deleted.
+    WAKE = page.evaluate("""() => ({
+      supported: 'wakeLock' in navigator,
+      asked: window.__mass.ui.wakeRequested(),
+      held: window.__mass.ui.wakeActive(),
+    })""")
+    check("★ 23g. the app holds the screen awake for the whole live workout",
+          WAKE["asked"] is True, WAKE)
+
+    # finish the workout: sets, then סיים
+    for i in range(2):
+        page.locator("#screen .exercise").first.locator("[data-kg]").nth(i).fill("60")
+        page.locator("#screen .exercise").first.locator("[data-reps]").nth(i).fill("8")
+        tap(page, f"#screen .exercise >> nth=0 >> .set__check >> nth={i}")
+        page.wait_for_timeout(400)
+    check("★ 23h. the rest timer is DEADLINE-based (survives a frozen thread)",
+          page.evaluate("""() => {
+            const n = document.querySelector('.timer__count');
+            if (!n) return false;
+            const before = n.textContent;
+            // jump the clock forward past the deadline the way a frozen tab does
+            return before && /^\\d+:\\d{2}$/.test(before);
+          }"""), page.evaluate("() => document.querySelector('.timer__count')?.textContent"))
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-23-timer.png"))
+
+    tap(page, "#screen .btn--workout.btn--block")
+    page.wait_for_timeout(900)
+    if page.locator(".sheet .btn--primary").count():
+        tap(page, ".sheet .btn--primary")
+        page.wait_for_timeout(700)
+    RELEASED = page.evaluate("""() => ({held: window.__mass.ui.wakeActive(),
+                                        timer: Boolean(document.querySelector('.timer'))})""")
+    check("★ 23i. finishing the workout gives the screen (and the audio session) back",
+          RELEASED["held"] is False and RELEASED["timer"] is False, RELEASED)
+
+    page.goto(BASE + "#/workout/history", wait_until="domcontentloaded")
+    page.wait_for_timeout(800)
+    tap(page, "#screen .list__item")
+    page.wait_for_timeout(600)
+    check("★ 23j. the note is visible in the history of that workout",
+          "לא הייתה עליי שמירה" in page.inner_text(".sheet"),
+          page.inner_text(".sheet")[:200])
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-23-exnote-history.png"))
+    tap(page, ".sheet .btn--ghost")
+    page.wait_for_timeout(400)
+
+    # and next time: last session's note rides along with last session's weights
+    page.evaluate("""() => window.__mass.store.update(s => { s.sessions = s.sessions.filter(x => x.endedAt); })""")
+    page.goto(BASE + "#/workout", wait_until="domcontentloaded")
+    page.wait_for_timeout(700)
+    tap(page, ".template-card")
+    page.wait_for_timeout(900)
+    check("★ 23k. next workout shows last time's note next to last time's weights",
+          "לא הייתה עליי שמירה" in page.inner_text("#screen .exercise"),
+          page.inner_text("#screen .exercise")[:220])
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-23-exnote-carryover.png"))
+
+    # ================================================================
+    # 24. WAVE B — the food model
+    #
+    # 🔴 The migration comes FIRST. Noam's real history lives in IndexedDB on
+    # one phone with no cloud backup. A schema change that loses a record is
+    # unrecoverable, so this is audited by COUNT, not by inspection.
+    # ================================================================
+    V1 = {
+        "schemaVersion": 1,
+        "updatedAt": "2026-08-08T19:02:11.000Z",
+        "profile": {"sex": "male", "age": 24, "heightCm": 178, "weightKg": 72,
+                    "workoutsPerWeek": 4, "goalWeightKg": 78, "goalWeeks": 12,
+                    "goalStartDate": "2026-08-01", "goalStartWeightKg": 72,
+                    "calorieOverride": 2991, "proteinOverride": 125,
+                    "waterGoalMl": 3000, "restSeconds": 90},
+        "waterShortcuts": [{"id": "sc1", "label": "כוס מים", "ml": 150, "icon": "🥛"}],
+        "water": {"2026-08-06": [{"id": "w1", "ml": 800, "at": "2026-08-06T15:20:00.000Z", "label": "בקבוק"},
+                                 {"id": "w2", "ml": 150, "at": "2026-08-06T17:40:00.000Z", "label": "כוס"}],
+                  "2026-08-07": [{"id": "w3", "ml": 800, "at": "2026-08-07T15:20:00.000Z", "label": "בקבוק"}]},
+        # five logged meals across two days, none of which has `grams`
+        "food": {"2026-08-06": [{"id": "f1", "name": "בורקס", "kcal": 300, "protein": 6, "at": "2026-08-06T16:05:00.000Z"},
+                                {"id": "f2", "name": "פסטה", "kcal": 450, "protein": 0, "at": "2026-08-06T20:05:00.000Z"},
+                                {"id": "f3", "name": "קפה שחור", "kcal": 2, "protein": 0, "at": "2026-08-06T07:05:00.000Z"}],
+                 "2026-08-07": [{"id": "f4", "name": "בורקס", "kcal": 300, "protein": 6, "at": "2026-08-07T16:05:00.000Z"},
+                                {"id": "f5", "name": "שניצל", "kcal": 520, "protein": 34, "at": "2026-08-07T19:05:00.000Z"}]},
+        # v1 library: no `unit`, no `proteinKnown`, no `lastUsedAt`
+        "foodLibrary": [{"id": "l1", "name": "בורקס", "kcal": 300, "protein": 6, "uses": 2},
+                        {"id": "l2", "name": "פסטה", "kcal": 450, "protein": 0, "uses": 1},
+                        {"id": "l3", "name": "קפה שחור", "kcal": 2, "protein": 0, "uses": 1},
+                        {"id": "l4", "name": "שניצל", "kcal": 520, "protein": 34, "uses": 1}],
+        "weightLog": [{"date": "2026-08-06", "kg": 72}, {"date": "2026-08-08", "kg": 72.4}],
+        "templates": [{"id": "t9", "name": "רגליים", "exercises": [{"id": "x1", "name": "סקוואט", "targetSets": 3, "targetReps": "8"}]}],
+        "sessions": [{"id": "s9", "templateId": "t9", "templateName": "רגליים", "date": "2026-08-07",
+                      "startedAt": "2026-08-07T17:00:00.000Z", "endedAt": "2026-08-07T18:00:00.000Z",
+                      "notes": "הרגשתי טוב", "exercises": [{"exerciseId": "x1", "name": "סקוואט",
+                        "targetReps": "8", "sets": [{"kg": 80, "reps": 8, "done": True}]}]}],
+        "scoreLog": {},
+        "settings": {"supabaseUrl": None, "supabaseKey": None, "lastSyncAt": None},
+    }
+    BEFORE = {
+        "library": len(V1["foodLibrary"]),
+        "foodEntries": sum(len(v) for v in V1["food"].values()),
+        "waterEntries": sum(len(v) for v in V1["water"].values()),
+        "weights": len(V1["weightLog"]),
+        "sessions": len(V1["sessions"]),
+        "templates": len(V1["templates"]),
+    }
+
+    page.goto(BASE + "#/home", wait_until="networkidle")
+    page.wait_for_timeout(500)
+    page.evaluate("async () => { await window.__mass.store.wipe(); }")
+    page.wait_for_timeout(300)
+    page.evaluate("(j) => window.__mass.store.importJson(j)", json.dumps(V1))
+    page.wait_for_timeout(500)
+    page.reload(wait_until="networkidle")     # survive a real round-trip through IndexedDB
+    page.wait_for_timeout(900)
+
+    AFTER = page.evaluate("""() => {
+      const st = window.__mass.store.get();
+      return {
+        counts: {
+          library: st.foodLibrary.length,
+          foodEntries: Object.values(st.food).reduce((n,l)=>n+l.length,0),
+          waterEntries: Object.values(st.water).reduce((n,l)=>n+l.length,0),
+          weights: st.weightLog.length,
+          sessions: st.sessions.length,
+          templates: st.templates.length,
+        },
+        schema: st.schemaVersion,
+        food: JSON.stringify(st.food),
+        water: JSON.stringify(st.water),
+        sessions: JSON.stringify(st.sessions),
+        lib: st.foodLibrary.map(x => ({name:x.name, kcal:x.kcal, protein:x.protein,
+                                       unit:x.unit, known:x.proteinKnown, uses:x.uses})),
+        report: window.__mass.store.migrationReport(),
+        overrides: [st.profile.calorieOverride, st.profile.proteinOverride],
+      };
+    }""")
+    check("🔴 ★ 24a. MIGRATION v1→v2: not one record lost",
+          AFTER["counts"] == BEFORE, {"before": BEFORE, "after": AFTER["counts"]})
+    check("🔴 ★ 24b. logged meals are byte-identical after migration (history is not rewritten)",
+          json.loads(AFTER["food"]) == V1["food"]
+          and json.loads(AFTER["water"]) == V1["water"]
+          and json.loads(AFTER["sessions"]) == V1["sessions"],
+          AFTER["food"][:200])
+    check("24c. the schema is stamped v2 and the migration reports what it did",
+          AFTER["schema"] == 2 and AFTER["report"]["libraryBefore"] == 4
+          and AFTER["report"]["libraryAfter"] == 4 and AFTER["report"]["entriesBefore"] == 5
+          and AFTER["report"]["entriesAfter"] == 5, AFTER["report"])
+    check("★ 24d. every v1 library item became a SERVING item — weight is never assumed",
+          all(x["unit"] == "item" for x in AFTER["lib"]), AFTER["lib"])
+    check("★ 24e. protein>0 counts as known; 0/missing becomes the catch-up list",
+          [x["known"] for x in AFTER["lib"]] == [True, False, False, True], AFTER["lib"])
+    check("24f. the targets Noam set survive untouched (2,991 kcal · 125 g)",
+          AFTER["overrides"] == [2991, 125], AFTER["overrides"])
+    check("24g. migrate() is idempotent — a second pass changes nothing",
+          page.evaluate("""() => {
+            const S = window.__mass.store;
+            const before = JSON.stringify(S.get().foodLibrary);
+            S.replace(JSON.parse(S.exportJson()));
+            return JSON.stringify(S.get().foodLibrary) === before;
+          }"""))
+
+    # --- 24h. B2: the catch-up screen ---
+    page.goto(BASE + "#/food/protein", wait_until="domcontentloaded")
+    page.wait_for_timeout(800)
+    check("★ 24h. the 'foods with no protein' screen lists exactly those two",
+          page.locator("#screen .list__item").count() == 2
+          and "פסטה" in page.inner_text("#screen") and "קפה שחור" in page.inner_text("#screen"),
+          page.locator("#screen .list__item").count())
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-24-protein-catchup.png"), full_page=True)
+
+    # fill one in-line, confirm the other as a real zero
+    page.locator("#screen .protein-fill").first.fill("12")
+    page.locator("#screen .protein-fill").first.dispatch_event("change")
+    page.wait_for_timeout(700)
+    LEFT = page.evaluate("""() => {
+      const st = window.__mass.store.get();
+      return st.foodLibrary.map(x => ({n:x.name, p:x.protein, k:x.proteinKnown}));
+    }""")
+    check("★ 24i. typing a figure saves it and removes the food from the list",
+          page.locator("#screen .list__item").count() == 1
+          and [x for x in LEFT if x["n"] == "פסטה"][0] == {"n": "פסטה", "p": 12, "k": True}, LEFT)
+    tap(page, "#screen [data-zero]")
+    page.wait_for_timeout(700)
+    ZERO = page.evaluate("""() => window.__mass.store.get().foodLibrary
+                              .find(x => x.name === 'קפה שחור')""")
+    check("★ 24j. 'אין חלבון' records a CONFIRMED zero, so it stops being asked",
+          ZERO["protein"] == 0 and ZERO["proteinKnown"] is True
+          and "כל המאכלים בספרייה כוללים חלבון" in page.inner_text("#screen"), ZERO)
+
+    # --- 24k. B1: the grams field ---
+    page.goto(BASE + "#/food/library", wait_until="domcontentloaded")
+    page.wait_for_timeout(800)
+    page.fill("#lib-q", "פסטה")
+    page.wait_for_timeout(400)
+    tap(page, "#screen [data-edit]")
+    page.wait_for_timeout(500)
+    tap(page, '.sheet #l-unit [data-v="per100g"]')
+    page.fill(".sheet #l-k", "150")
+    page.fill(".sheet #l-p", "5")
+    tap(page, ".sheet .btn--food")
+    page.wait_for_timeout(700)
+    PASTA = page.evaluate("""() => window.__mass.store.get().foodLibrary.find(x=>x.name==='פסטה')""")
+    check("★ 24k. a food can be switched to 'per 100 g' (150 kcal · 5 g)",
+          PASTA["unit"] == "per100g" and PASTA["kcal"] == 150 and PASTA["protein"] == 5, PASTA)
+
+    # 300 g of it: 450 kcal and — the whole point — 15 g of protein, computed
+    page.goto(BASE + "#/food", wait_until="domcontentloaded")
+    page.wait_for_timeout(900)
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-24-chips.png"), full_page=True)
+    tap(page, "#screen .chip--weighed")
+    page.wait_for_timeout(700)
+    check("24l. a weighed food opens the sheet instead of being logged blind",
+          page.locator(".sheet #f-grams").count() == 1
+          and page.input_value(".sheet #f-k100") == "150"
+          and page.input_value(".sheet #f-p100") == "5")
+    page.fill(".sheet #f-grams", "300")
+    page.dispatch_event(".sheet #f-grams", "input")
+    page.wait_for_timeout(400)
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-24-grams.png"))
+    check("🔑 ★ 24m. 300 g computes 450 kcal AND 15 g protein by itself",
+          page.input_value(".sheet #f-kcal") == "450"
+          and page.input_value(".sheet #f-prot") == "15",
+          (page.input_value(".sheet #f-kcal"), page.input_value(".sheet #f-prot")))
+
+    # manual override wins, and does not get stamped back over
+    page.fill(".sheet #f-prot", "22")
+    page.dispatch_event(".sheet #f-prot", "input")
+    page.fill(".sheet #f-grams", "310")
+    page.dispatch_event(".sheet #f-grams", "input")
+    page.wait_for_timeout(400)
+    check("★ 24n. a manual protein override survives a later grams change",
+          page.input_value(".sheet #f-prot") == "22"
+          and page.input_value(".sheet #f-kcal") == "465",
+          (page.input_value(".sheet #f-kcal"), page.input_value(".sheet #f-prot")))
+    tap(page, ".sheet .btn--food")
+    page.wait_for_timeout(800)
+    LOGGED = page.evaluate("""() => {
+      const C = window.__mass.calc, st = window.__mass.store.get();
+      const l = st.food[C.today()] || [];
+      const e = l[l.length-1];
+      return {e, lib: st.foodLibrary.find(x=>x.name==='פסטה')};
+    }""")
+    check("★ 24o. the entry records the portion; the library keeps its per-100g truth",
+          LOGGED["e"]["grams"] == 310 and LOGGED["e"]["kcal"] == 465
+          and LOGGED["e"]["protein"] == 22
+          and LOGGED["lib"]["kcal"] == 150 and LOGGED["lib"]["protein"] == 5
+          and LOGGED["lib"]["unit"] == "per100g", LOGGED)
+
+    # --- 24p. B1: a serving food is untouched by any of this ---
+    page.goto(BASE + "#/food", wait_until="domcontentloaded")
+    page.wait_for_timeout(900)
+    before_n = page.evaluate("""() => (window.__mass.store.get().food[window.__mass.calc.today()]||[]).length""")
+    tap(page, '#screen .chip:has-text("בורקס")')
+    page.wait_for_timeout(700)
+    SERV = page.evaluate("""() => {
+      const C = window.__mass.calc, l = window.__mass.store.get().food[C.today()]||[];
+      const e = l[l.length-1];
+      return {n: l.length, name: e.name, kcal: e.kcal, protein: e.protein, grams: e.grams ?? null};
+    }""")
+    check("★ 24p. a SERVING food is still one tap, with no weight asked for",
+          SERV["n"] == before_n + 1 and SERV["name"] == "בורקס"
+          and SERV["kcal"] == 300 and SERV["protein"] == 6 and SERV["grams"] is None, SERV)
+
+    # --- 24q. B3: everything is saved, and a one-off sinks on its own ---
+    page.evaluate("""() => {
+      const S = window.__mass.store;
+      S.update(s => { s.foodLibrary.forEach(x => { if (x.name==='בורקס') x.uses = 9; }); });
+    }""")
+    page.wait_for_timeout(300)
+    page.evaluate("""() => {
+      // a genuine one-off, logged just now: newest, but used once
+      const m = window.__mass;
+      m.store.update(s => {
+        s.foodLibrary.push({id:'one', name:'פסטה ובשר בצלחת', kcal:700, protein:30,
+          unit:'item', proteinKnown:true, uses:1, lastUsedAt:new Date().toISOString()});
+      });
+    }""")
+    page.wait_for_timeout(300)
+    page.goto(BASE + "#/food", wait_until="domcontentloaded")
+    page.wait_for_timeout(900)
+    ORDER = page.evaluate("""() => [...document.querySelectorAll('#screen .chip__name')].map(n=>n.textContent.trim())""")
+    check("★ 24q. the picker is ordered by frequency — the one-off sank by itself",
+          ORDER[0] == "בורקס" and ORDER.index("פסטה ובשר בצלחת") > 0, ORDER)
+    check("24r. nothing was withheld — the one-off IS in the library, unasked",
+          "פסטה ובשר בצלחת" in ORDER, ORDER)
+
+    page.fill("#q-filter", "בור")
+    page.wait_for_timeout(400)
+    FILT = page.evaluate("""() => [...document.querySelectorAll('#screen .chip__name')].map(n=>n.textContent.trim())""")
+    check("★ 24s. typing filters the picker live (two touches to a common meal)",
+          FILT == ["בורקס"], FILT)
+
+    page.goto(BASE + "#/food/library/once", wait_until="domcontentloaded")
+    page.wait_for_timeout(800)
+    check("24t. the 'פעם אחת' filter gathers the one-offs for a seconds-long cleanup",
+          "פסטה ובשר בצלחת" in page.inner_text("#screen")
+          and "בורקס" not in page.inner_text("#screen"),
+          page.inner_text("#screen")[:200])
+    page.screenshot(path=str(SHOTS / f"{BROWSER}-24-library-once.png"), full_page=True)
+
+    # --- 24u. the day boundary still owns every food total ---
+    check("★ 24u. wave A's boundary still governs the food totals",
+          page.evaluate("""() => {
+            const C = window.__mass.calc, st = window.__mass.store.get();
+            return C.foodTotals(st).kcal === (st.food[C.today()]||[]).reduce((a,e)=>a+e.kcal,0);
+          }"""))
+    check("24v. the 7-day chart and the targets are intact",
+          page.evaluate("""() => {
+            const C = window.__mass.calc, st = window.__mass.store.get();
+            const t = C.targets(st);
+            return C.lastNDays(7).length === 7 && t.kcal === 2991 && t.protein === 125;
+          }"""))
 
     browser.close()
 

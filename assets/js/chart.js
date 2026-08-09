@@ -5,14 +5,22 @@
    RTL policy for charts — two separate decisions, deliberately:
    • The Y-AXIS SCALE always sits on the RIGHT: that is where a Hebrew reader
      looks first, and it is what makes a chart "RTL correct".
-   • The TIME AXIS flows LEFT → RIGHT (past on the left, today and the
-     projected trend on the right). Time direction is a numeric convention,
-     not a reading convention: "up and to the right" is the learned signal for
-     progress, and the forward-extended trend must point at the future.
-     Set TIME_RTL = true to mirror every time axis; nothing else changes.
+   • The TIME AXIS — decided by Noam, 2026-08-09.
+     The original build ran time LEFT → RIGHT on the argument that "up and to
+     the right" is the universal progress signal. Noam read the 7-day bars and
+     said it was backwards: in a Hebrew interface he scans right to left, so
+     the first bar his eye lands on must be the oldest day, and today must sit
+     where his eye finishes — on the LEFT.
+     TIME_RTL is now true: oldest on the right, newest on the left, everywhere.
+
+     ONE flag, so the app can never disagree with itself. A chart whose days
+     run one way next to a chart whose days run the other is not a style
+     difference, it is a chart Noam will misread. Every chart takes an explicit
+     `timeRtl` override if a single one ever needs to opt out — that is the
+     one-word revert, and it must be argued for in a comment when used.
    ========================================================================== */
 
-export const TIME_RTL = false;
+export const TIME_RTL = true;
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -140,7 +148,7 @@ export function multiRing({ rings, size = 190, thickness = 13, gap = 5, track = 
  * @param {number} [o.goal] draws a dashed goal line
  * @param {(n:number)=>string} [o.fmt]
  */
-export function barChart({ bars, goal = null, width = 340, height = 128, color = '#38BDF8', fmt = n => String(Math.round(n)), goalLabel = 'יעד' }) {
+export function barChart({ bars, goal = null, width = 340, height = 128, color = '#38BDF8', fmt = n => String(Math.round(n)), goalLabel = 'יעד', timeRtl = TIME_RTL }) {
   const padTop = 16, padBottom = 20, padX = 6;
   const svg = root(width, height, 'chart');
   const innerH = height - padTop - padBottom;
@@ -152,7 +160,7 @@ export function barChart({ bars, goal = null, width = 340, height = 128, color =
   const maxVal = Math.max(goal || 0, ...bars.map(b => b.total || 0), 1) * 1.12;
   const y = v => padTop + innerH * (1 - v / maxVal);
   const xAt = i => {
-    const idx = TIME_RTL ? n - 1 - i : i;
+    const idx = timeRtl ? n - 1 - i : i;
     return padX + slot * idx + slot / 2;
   };
 
@@ -227,7 +235,7 @@ export function barChart({ bars, goal = null, width = 340, height = 128, color =
  */
 export function lineChart({
   series, width = 340, height = 190, xDomain, yDomain, xTicks = [],
-  fmtY = n => String(Math.round(n)), tip = null, yTickCount = 4,
+  fmtY = n => String(Math.round(n)), tip = null, yTickCount = 4, timeRtl = TIME_RTL,
 }) {
   // the right-hand gutter is the y-axis label column (always on the right)
   const padTop = 12, padBottom = 22, padStart = 8, padEnd = 34;
@@ -250,7 +258,7 @@ export function lineChart({
   const innerH = height - padTop - padBottom;
   const sx = v => {
     const t = x1 === x0 ? 0.5 : (v - x0) / (x1 - x0);
-    return TIME_RTL ? (left + innerW * (1 - t)) : (left + innerW * t);
+    return timeRtl ? (left + innerW * (1 - t)) : (left + innerW * t);
   };
   const sy = v => padTop + innerH * (1 - (v - y0) / (y1 - y0));
 
@@ -344,7 +352,7 @@ export function lineChart({
 
 /* ------------------------------ sparkline -------------------------------- */
 
-export function sparkline({ points, width = 96, height = 30, color = '#34D399' }) {
+export function sparkline({ points, width = 96, height = 30, color = '#34D399', timeRtl = TIME_RTL }) {
   const svg = root(width, height, 'chart');
   const pts = (points || []).filter(p => Number.isFinite(p.y));
   if (pts.length < 2) return svg;
@@ -354,7 +362,7 @@ export function sparkline({ points, width = 96, height = 30, color = '#34D399' }
   if (y1 - y0 < 1e-6) { y0 -= 0.5; y1 += 0.5; }
   const sx = v => {
     const t = x1 === x0 ? 0.5 : (v - x0) / (x1 - x0);
-    return TIME_RTL ? width - 2 - (width - 4) * t : 2 + (width - 4) * t;
+    return timeRtl ? width - 2 - (width - 4) * t : 2 + (width - 4) * t;
   };
   const sy = v => height - 3 - (height - 6) * ((v - y0) / (y1 - y0));
   const d = pts.map((p, i) => `${i ? 'L' : 'M'}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');

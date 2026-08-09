@@ -8,7 +8,7 @@ import { ringGauge, barChart } from '../chart.js';
 import { entryRow, renderJournal } from '../entries.js';
 import {
   esc, elm, h, qs, qsa, toast, sheet, confirmSheet, deletableRow, emptyState,
-  chartSlot, haptic, num, fieldHtml, INT_ATTRS,
+  chartSlot, haptic, num, fieldHtml, INT_ATTRS, dayNote,
 } from '../ui.js';
 
 const WATER = '#38BDF8';
@@ -140,6 +140,10 @@ function renderMain(host, ctx) {
   const left = Math.max(0, goal - total);
   const pct = goal ? Math.round((total / goal) * 100) : 0;
 
+  /* --- day boundary (A1) --- */
+  const note = dayNote(C.dayBoundary(), `יום ${C.dowHe(key)}`, C.fmtDM(key));
+  if (note) host.appendChild(note);
+
   /* --- gauge --- */
   const gaugeCard = elm('div', 'card');
   gaugeCard.appendChild(chartSlot(w => {
@@ -220,7 +224,10 @@ function renderMain(host, ctx) {
   /* --- today's log --- */
   const todayEntries = state.water[key] || [];
   const logCard = elm('div', 'card');
-  logCard.innerHTML = `<div class="card__head"><span class="card__title">היום</span>
+  // The date next to "היום" is the quiet, always-on version of the boundary:
+  // whatever hour it is, Noam can see which day he is writing into.
+  logCard.innerHTML = `<div class="card__head"><span class="card__title">היום
+      <span class="card__title--sub" dir="ltr">${C.fmtDM(key)}</span></span>
     <span class="row" style="gap:8px;align-items:center">
       <span class="xs faint"><span dir="ltr">${todayEntries.length}</span> רשומות</span>
       <button class="btn btn--sm btn--quiet" type="button" data-journal>כל הימים ›</button>

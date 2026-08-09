@@ -13,12 +13,32 @@ import { lineChart } from '../chart.js';
 import {
   esc, elm, qs, qsa, clear, toast, sheet, confirmSheet, emptyState,
   chartSlot, num, fieldHtml, NUM_ATTRS, INT_ATTRS, haptic, beep, primeAudio,
+  requestWake, releaseWake, audioSessionType,
 } from '../ui.js';
 
 const WK = '#FB7185';
 const CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const NOTE_SVG = '<svg viewBox="0 0 24 24"><path d="M5 5.5A1.5 1.5 0 0 1 6.5 4h11A1.5 1.5 0 0 1 19 5.5v9.6L14.1 20H6.5A1.5 1.5 0 0 1 5 18.5zM8.5 9h7M8.5 12.5h4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/** Cap so a "small bubble" can never become a second end-of-workout notes box. */
+const EX_NOTE_MAX = 140;
 
 /* ============================== rest timer =============================== */
+
+/* ==========================================================================
+   The rest timer is DEADLINE-based, never count-based.
+
+   Bug reported 2026-08-09: "after I turned the screen off the beep stopped for
+   the whole workout." iOS freezes a backgrounded PWA — setInterval stops, the
+   AudioContext suspends. A timer that counts down by ticking would come back
+   showing the time it was frozen at.
+
+   So: we store `end` (an absolute instant) and DERIVE the display from
+   Date.now() on every paint. A frozen thread cannot corrupt it — it only
+   delays the paint. And the moment the app comes back to the foreground we
+   repaint immediately and, if the deadline already passed while we were away,
+   we say so at once with how long ago it was, instead of pretending.
+   ========================================================================== */
 
 const timerLayer = () => document.getElementById('layer-timer');
 let timer = null;
@@ -26,6 +46,7 @@ let timer = null;
 function stopRest() {
   if (!timer) return;
   clearInterval(timer.tick);
+  document.removeEventListener('visibilitychange', timer.onVisible);
   timer.node.remove();
   timer = null;
   document.body.classList.remove('has-timer');
@@ -50,6 +71,7 @@ function startRest(seconds) {
   timer = state;
 
   const count = qs('#t-count', node);
+  const label = qs('.timer__label', node);
   const paint = () => {
     const ms = state.end - Date.now();
     const s = Math.max(0, Math.ceil(ms / 1000));
@@ -57,12 +79,24 @@ function startRest(seconds) {
     if (ms <= 0 && !state.fired) {
       state.fired = true;
       node.classList.add('is-done');
-      qs('.timer__label', node).textContent = 'סיימת מנוחה';
+      // If the thread was frozen we may be arriving LATE. Say by how much —
+      // a silent "0:00" would leave Noam guessing whether it just ended.
+      const lateS = Math.round(-ms / 1000);
+      label.textContent = lateS >= 5 ? `המנוחה נגמרה לפני ${lateS} שנ׳` : 'סיימת מנוחה';
       haptic([80, 60, 80]);
       beep();
-      setTimeout(() => { if (timer === state) stopRest(); }, 6000);
+      state.doneAt = setTimeout(() => { if (timer === state) stopRest(); }, 6000);
     }
   };
+  // Coming back to the foreground: repaint NOW, do not wait for the next tick,
+  // and re-prime the audio context that iOS suspended while we were away.
+  state.onVisible = () => {
+    if (document.visibilityState !== 'visible') return;
+    primeAudio(false);   // returning to the foreground is not a user gesture
+    paint();
+  };
+  document.addEventListener('visibilitychange', state.onVisible);
+
   paint();
   state.tick = setInterval(() => {
     if (!node.isConnected) { clearInterval(state.tick); return; }
@@ -72,6 +106,85 @@ function startRest(seconds) {
   qs('[data-m]', node).addEventListener('click', () => { state.end -= 15000; state.fired = false; node.classList.remove('is-done'); paint(); });
   qs('[data-p]', node).addEventListener('click', () => { state.end += 15000; state.fired = false; node.classList.remove('is-done'); qs('.timer__label', node).textContent = 'מנוחה'; paint(); });
   qs('[data-x]', node).addEventListener('click', stopRest);
+}
+
+/* ========================= per-exercise note (C1) =========================
+   "A small bubble that opens if I press the button on each exercise — 'nobody
+    spotted me this time so the weight is low', 'the rack was taken, I used
+    another one'."
+
+   Deliberately small. Noam drew the line himself: this is NOT a second
+   end-of-workout notes section (he likes that one — it is untouched). One
+   line of context, attached to THIS exercise in THIS session, so that next
+   week's "last time: 60×8" can be read with the reason attached.
+
+   Stored on session.exercises[i].note — the SESSION, never the template. A
+   template is a plan; "the rack was taken" is a fact about one evening.
+   ========================================================================== */
+
+/** @returns {Promise<void>} */
+async function exerciseNoteSheet(sessionId, exIdx, onSaved) {
+  const s = store.get().sessions.find(x => x.id === sessionId);
+  const ex = s?.exercises?.[exIdx];
+  if (!ex) return;
+
+  await sheet({
+    title: ex.name,
+    text: 'הערה קצרה לתרגיל הזה, באימון הזה. נשמרת בהיסטוריה.',
+    build: (body, close) => {
+      const ta = elm('textarea', 'input exnote__input');
+      ta.rows = 2;
+      ta.maxLength = EX_NOTE_MAX;
+      ta.placeholder = 'לא הייתה שמירה · המתקן היה תפוס · כאב בכתף…';
+      ta.value = ex.note || '';
+      body.appendChild(ta);
+
+      const counter = elm('p', 'xs faint');
+      counter.style.textAlign = 'end';
+      const paintCount = () => { counter.textContent = `${ta.value.length}/${EX_NOTE_MAX}`; };
+      ta.addEventListener('input', paintCount);
+      paintCount();
+      body.appendChild(counter);
+
+      const row = elm('div', 'row');
+      row.style.gap = '8px';
+      if (ex.note) {
+        const del = elm('button', 'btn btn--ghost grow', 'מחק הערה');
+        del.type = 'button';
+        del.addEventListener('click', () => {
+          store.update(st => {
+            const t = st.sessions.find(x => x.id === sessionId)?.exercises?.[exIdx];
+            if (t) t.note = '';
+          });
+          close();
+          onSaved?.();
+          toast('ההערה נמחקה');
+        });
+        row.appendChild(del);
+      }
+      const save = elm('button', 'btn btn--workout grow', 'שמור');
+      save.type = 'button';
+      save.addEventListener('click', () => {
+        const v = ta.value.trim().slice(0, EX_NOTE_MAX);
+        store.update(st => {
+          const t = st.sessions.find(x => x.id === sessionId)?.exercises?.[exIdx];
+          if (t) t.note = v;
+        });
+        haptic(12);
+        close();
+        onSaved?.();
+      });
+      row.appendChild(save);
+      body.appendChild(row);
+    },
+  });
+}
+
+/** Last session's note for this exercise, shown next to last session's weights. */
+function prevNoteHtml(prev) {
+  return prev && prev.note
+    ? `<div class="exnote exnote--prev">📌 ${esc(prev.note)}</div>`
+    : '';
 }
 
 /* ============================== templates ================================ */
@@ -226,7 +339,8 @@ async function sessionDetail(s) {
         if (!done.length) continue;
         const box = elm('div');
         box.innerHTML = `<div class="list__name" style="margin-block-end:3px">${esc(ex.name)}</div>
-          <div class="list__meta" dir="ltr">${done.map(x => `${C.fmtKg(x.kg)}×${x.reps}`).join(' · ')}</div>`;
+          <div class="list__meta" dir="ltr">${done.map(x => `${C.fmtKg(x.kg)}×${x.reps}`).join(' · ')}</div>
+          ${ex.note ? `<div class="exnote exnote--prev">📌 ${esc(ex.note)}</div>` : ''}`;
         body.appendChild(box);
       }
       if (s.notes) {
@@ -407,6 +521,14 @@ function renderSession(host, route, ctx) {
   const readSession = () => store.get().sessions.find(s => s.id === sessionId);
   const restSeconds = state.profile.restSeconds || 90;
 
+  /* --- C2: the real fix — keep the screen awake for the whole workout ---
+     If the screen never sleeps, iOS never freezes our timers and never
+     suspends the AudioContext, so the beep simply keeps working. Everything
+     else in C2 is a safety net under this. Released on finish/cancel and
+     whenever this screen is torn down. */
+  requestWake();
+  audioSessionType('transient');   // ask iOS to let the beep past the mute switch
+
   /* --- header --- */
   const head = elm('div', 'card');
   head.innerHTML = `
@@ -432,12 +554,46 @@ function renderSession(host, route, ctx) {
     volEl.textContent = C.fmtInt(C.sessionVolume(s));
     setsEl.textContent = String(C.sessionSetCount(s));
   };
-  const tick = setInterval(() => {
-    if (!elapsedEl.isConnected) { clearInterval(tick); return; }
+  // Derived from startedAt on every paint — never accumulated. A frozen thread
+  // costs us a repaint, never the truth.
+  const paintElapsed = () => {
     const ms = Date.now() - new Date(session.startedAt).getTime();
     const m = Math.floor(ms / 60000), sec = Math.floor(ms / 1000) % 60;
     elapsedEl.textContent = `${m}:${String(sec).padStart(2, '0')}`;
+  };
+  const tick = setInterval(() => {
+    // Navigating away (tab bar, back) throws this screen away without telling
+    // us. Detecting it here is what guarantees the wake lock is always given
+    // back — a phone left permanently awake would be a worse bug than the one
+    // we are fixing.
+    if (!elapsedEl.isConnected) { endLiveSession(); return; }
+    paintElapsed();
   }, 1000);
+  paintElapsed();
+
+  /* Leaving the screen (tab, back, cancel) must not leave the phone awake or
+     the audio session hijacked. The wake lock is a resource, not a setting. */
+  const onSessionVisible = () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!elapsedEl.isConnected) {           // screen is gone — clean up and unhook
+      document.removeEventListener('visibilitychange', onSessionVisible);
+      releaseWake();
+      audioSessionType('auto');
+      return;
+    }
+    requestWake();       // iOS releases the lock on hide; take it back
+    paintElapsed();
+  };
+  document.addEventListener('visibilitychange', onSessionVisible);
+
+  const endLiveSession = () => {
+    document.removeEventListener('visibilitychange', onSessionVisible);
+    clearInterval(tick);
+    stopRest();
+    releaseWake();
+    audioSessionType('auto');
+  };
+
   refreshStats();
 
   /* --- exercises --- */
@@ -452,13 +608,31 @@ function renderSession(host, route, ctx) {
           <div class="exercise__name">${esc(ex.name)}</div>
         </div>
         ${ex.targetReps ? `<span class="tag" dir="ltr">${esc(String(ex.targetSets || ex.sets.length))}×${esc(ex.targetReps)}</span>` : ''}
+        <button class="iconbtn exnote__btn" type="button" data-note aria-label="הערה לתרגיל">${NOTE_SVG}</button>
       </div>
       <div class="exercise__prev">${prev
         ? `<b>קודם (${C.fmtDM(prev.date)}):</b> <span dir="ltr">${prev.sets.map(s => `${C.fmtKg(s.kg)}×${s.reps}`).join(', ')}</span>`
         : 'הפעם הראשונה — אין נתוני עבר'}</div>
+      ${prevNoteHtml(prev)}
+      <div class="exnote" data-note-view hidden></div>
       <div class="set-heads"><span>#</span><span>ק״ג</span><span>חזרות</span><span></span></div>
       <div class="sets"></div>`;
     const setsBox = qs('.sets', box);
+
+    /* --- C1: the small note --- */
+    const noteBtn = qs('[data-note]', box);
+    const noteView = qs('[data-note-view]', box);
+    // An affordance you cannot see does not exist (the same lesson entries.js
+    // learned): when a note exists the button lights up AND the text is shown.
+    const paintNote = () => {
+      const cur = readSession()?.exercises?.[exIdx]?.note || '';
+      noteBtn.classList.toggle('is-on', Boolean(cur));
+      noteBtn.setAttribute('aria-label', cur ? 'ערוך את ההערה לתרגיל' : 'הוסף הערה לתרגיל');
+      noteView.hidden = !cur;
+      noteView.textContent = cur;
+    };
+    noteBtn.addEventListener('click', () => exerciseNoteSheet(sessionId, exIdx, paintNote));
+    paintNote();
 
     const paintSets = () => {
       clear(setsBox);
@@ -566,13 +740,12 @@ function renderSession(host, route, ctx) {
       if (ok) {
         store.update(st => { st.sessions = st.sessions.filter(x => x.id !== sessionId); });
         document.getElementById('screen').dataset.self = '0';
-        stopRest();
+        endLiveSession();
         ctx.navigate('#/workout');
       }
       return;
     }
-    stopRest();
-    clearInterval(tick);
+    endLiveSession();
     store.update(st => { st.sessions.find(x => x.id === sessionId).endedAt = new Date().toISOString(); });
     document.getElementById('screen').dataset.self = '0';
     await summarySheet(sessionId);
@@ -589,7 +762,7 @@ function renderSession(host, route, ctx) {
       html: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 7h12M9.5 7V5.5h5V7M8 7l1 12h6l1-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
       fn: async () => {
         if (!await confirmSheet({ title: 'למחוק את האימון?', text: 'כל מה שרשמת באימון הזה יימחק.', ok: 'מחק', danger: true })) return;
-        stopRest();
+        endLiveSession();
         store.update(st => { st.sessions = st.sessions.filter(x => x.id !== sessionId); });
         document.getElementById('screen').dataset.self = '0';
         ctx.navigate('#/workout');

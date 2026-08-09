@@ -6,7 +6,8 @@ import * as store from './store.js';
 import * as sync from './sync.js';
 import * as score from './score.js';
 import * as calc from './calc.js';
-import { toast, primeAudio, qsa } from './ui.js';
+import * as ui from './ui.js';
+const { toast, qsa } = ui;
 
 import home from './tabs/home.js';
 import water from './tabs/water.js';
@@ -214,8 +215,9 @@ async function boot() {
     rt = setTimeout(() => { if (screen.dataset.self !== '1') paint(); }, 220);
   });
 
-  // WebAudio needs a user gesture before it will make a sound on iOS
-  document.addEventListener('pointerdown', primeAudio, { once: true });
+  // WebAudio: ui.js now primes on EVERY touch and every return to the
+  // foreground. One priming at boot was exactly the bug — it wore off the
+  // first time Noam locked his screen mid-workout. Nothing to do here.
 
   // Cloud sync is entirely optional and silent when unconfigured.
   sync.init();
@@ -232,4 +234,4 @@ async function boot() {
 boot();
 
 /* Expose a tiny read-only surface for manual verification in the console. */
-window.__mass = { store, sync, score, calc, navigate, paint, parseRoute };
+window.__mass = { store, sync, score, calc, ui, navigate, paint, parseRoute };

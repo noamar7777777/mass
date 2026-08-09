@@ -6,7 +6,7 @@ import * as store from '../store.js';
 import * as C from '../calc.js';
 import * as score from '../score.js';
 import { multiRing, sparkline } from '../chart.js';
-import { esc, elm, qs, chartSlot, emptyState, toast } from '../ui.js';
+import { esc, elm, qs, chartSlot, emptyState, toast, dayNote } from '../ui.js';
 import { addWater } from './water.js';
 import { foodSheet } from './food.js';
 import { startSession, draftSession } from './workout.js';
@@ -16,6 +16,13 @@ const FOOD = '#FBBF24';
 const PROTEIN = '#A78BFA';
 const WK = '#FB7185';
 const MASS = '#34D399';
+
+const DOW_LONG = ['יום ראשון', 'יום שני', 'יום שלישי', 'יום רביעי', 'יום חמישי', 'יום שישי', 'שבת'];
+
+/** "יום שבת · 09.08" for a LOGICAL day key — never read off the wall clock. */
+function longDayLabel(key) {
+  return `${DOW_LONG[C.parseKey(key).getDay()]} · ${C.fmtDM(key)}`;
+}
 
 /* ------------------------------ onboarding ------------------------------- */
 
@@ -76,6 +83,10 @@ function renderHome(host, ctx) {
     onboarding(host, ctx);
     return { title: 'MASS', sub: 'ברוך הבא' };
   }
+
+  /* --- day boundary (A1) --- */
+  const note = dayNote(C.dayBoundary(), DOW_LONG[C.parseKey(key).getDay()], C.fmtDM(key));
+  if (note) host.appendChild(note);
 
   /* --- rings --- */
   const ringCard = elm('div', 'card');
@@ -217,10 +228,13 @@ function renderHome(host, ctx) {
     host.appendChild(nCard);
   }
 
-  const now = new Date();
+  // The header names the LOGICAL day, derived from `key`. It used to read
+  // new Date().getDay() straight off the wall clock — at 00:30 that printed
+  // tomorrow's weekday above today's numbers. Exactly the split this wave
+  // exists to kill: one source (dayKeyAt), every screen.
   return {
     title: 'MASS',
-    sub: `${['יום ראשון', 'יום שני', 'יום שלישי', 'יום רביעי', 'יום חמישי', 'יום שישי', 'שבת'][now.getDay()]} · ${C.fmtDM(key)}`,
+    sub: longDayLabel(key),
     actions: [{
       label: 'לוח נקודות',
       html: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 3l2.4 5.6 6 .5-4.6 4 1.4 5.9L12 15.9 6.8 19l1.4-5.9-4.6-4 6-.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
@@ -256,8 +270,9 @@ function renderScore(host, route, ctx) {
     </div>`;
   host.appendChild(head);
 
-  /* calendar of the current month */
-  const now = new Date();
+  /* calendar of the current month — anchored on the LOGICAL day, so that at
+     00:30 on the 1st the grid still shows the month Noam is living in. */
+  const now = C.parseKey(C.today());
   const monthOffset = Number(route.parts[1] || 0);
   const cur = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
   const monthName = cur.toLocaleDateString('he-IL', { month: 'long', year: 'numeric' });
@@ -276,7 +291,9 @@ function renderScore(host, route, ctx) {
   for (const d of ['א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ש']) grid.appendChild(elm('div', 'cal__dow', d));
   for (let i = 0; i < firstDow; i++) grid.appendChild(elm('div', 'cal__day is-blank'));
   for (let d = 1; d <= daysInMonth; d++) {
-    const key = C.dateKey(new Date(cur.getFullYear(), cur.getMonth(), d));
+    // calendarKey, NOT dayKeyAt: `d` is already an explicit calendar date at
+    // midnight. Running it through the boundary would shift every cell a day.
+    const key = C.calendarKey(new Date(cur.getFullYear(), cur.getMonth(), d));
     const pts = range[key];
     let cls = 'cal__day';
     if (pts != null) {

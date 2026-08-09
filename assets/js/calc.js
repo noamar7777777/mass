@@ -5,12 +5,100 @@
 
 /* ----------------------------- dates ----------------------------------- */
 
+/* ==========================================================================
+   ★ THE DAY BOUNDARY — read this before touching any date in this app.
+
+   Noam's day does not end at midnight. He eats 600 kcal at 01:30 to finish a
+   3,000 kcal day, and those calories belong to the day he is still living, not
+   to the one the clock just started. So the app has ONE configurable boundary
+   (profile.dayStartHour, default 5) and ONE function that applies it:
+
+        dayKeyAt(instant)  →  "which logical day does this instant belong to?"
+
+   EVERY screen must go through it (directly, or through today(), which is just
+   dayKeyAt(now)). Home · water · food · workouts · the 7-day charts · streaks ·
+   every summary. There is no second place that decides what "today" means.
+
+   This is not style — it is a guard against a bug class we have already paid
+   for. The weight bug of 2026-08-07 came from a split read/write: one field
+   read from weightLog and wrote to profile.weightKg. A day boundary computed
+   in two places produces exactly the same failure, except this time it would
+   silently mis-file historical data — entries landing on a day no screen agrees
+   about, scores recomputed against a different calendar than the charts.
+
+   Two functions, deliberately named apart so a reader can never confuse them:
+     • calendarKey(date) — pure Y-M-D of a Date. NO boundary. Use it only when
+       you already hold an explicit calendar date (a month grid, a date input).
+     • dayKeyAt(instant) — the boundary applied. Use it for anything that means
+       "now" or "when did this happen".
+   ========================================================================== */
+
+/** Fallback boundary. 05:00 — late enough to cover Noam's real eating window,
+ *  early enough that a normal morning is never mis-filed to yesterday. */
+export const DEFAULT_DAY_START_HOUR = 5;
+/** A boundary past midday would make "today" mean yesterday for most of the day. */
+export const MAX_DAY_START_HOUR = 12;
+
+/* Mirrored from state.profile.dayStartHour by store.js — the state stays the
+ * single source of truth; this is only the value calc has been handed. */
+let dayStartHour = DEFAULT_DAY_START_HOUR;
+
+export function setDayStartHour(h) {
+  const n = Math.round(Number(h));
+  dayStartHour = Number.isFinite(n) ? clamp(n, 0, MAX_DAY_START_HOUR) : DEFAULT_DAY_START_HOUR;
+  return dayStartHour;
+}
+export function getDayStartHour() { return dayStartHour; }
+
 /** Local calendar date as YYYY-MM-DD. 'sv-SE' is the ISO-shaped locale.
- *  Deliberately LOCAL, not UTC — otherwise the day flips at 03:00 in Israel. */
-export function dateKey(d = new Date()) {
+ *  Deliberately LOCAL, not UTC — otherwise the day flips at 03:00 in Israel.
+ *  NO day boundary: this is the raw calendar, for explicit dates only. */
+export function calendarKey(d = new Date()) {
   return d.toLocaleDateString('sv-SE');
 }
-export function today() { return dateKey(); }
+/** @deprecated name kept for the console surface — calendarKey() says what it does. */
+export const dateKey = calendarKey;
+
+/**
+ * ★ The one day-boundary function. Which logical day owns this instant?
+ * Anything before dayStartHour belongs to the previous calendar day.
+ * @param {Date|number} [when] instant (default: now)
+ * @param {number} [startHour] override, for tests
+ */
+export function dayKeyAt(when = Date.now(), startHour = dayStartHour) {
+  const d = when instanceof Date ? when : new Date(when);
+  if (Number.isNaN(d.getTime())) return null;
+  // Step back at NOON, never at the raw time: a DST shift of ±1h around
+  // midnight would otherwise throw the answer a whole day off.
+  const anchor = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0);
+  if (d.getHours() < startHour) anchor.setDate(anchor.getDate() - 1);
+  return calendarKey(anchor);
+}
+
+/** The logical day right now. Every screen's "today". */
+export function today() { return dayKeyAt(Date.now()); }
+
+/** "05:00" */
+export function fmtHour(h = dayStartHour) {
+  return `${String(Math.round(Number(h) || 0)).padStart(2, '0')}:00`;
+}
+
+/**
+ * Everything a screen needs to explain the boundary honestly.
+ * `inExtension` is true exactly in the after-midnight window where the logical
+ * day and the wall calendar disagree — the only moment the rule is not obvious.
+ */
+export function dayBoundary(when = Date.now()) {
+  const d = when instanceof Date ? when : new Date(when);
+  const key = dayKeyAt(d);
+  return {
+    startHour: dayStartHour,
+    startLabel: fmtHour(dayStartHour),
+    key,
+    calendarKey: calendarKey(d),
+    inExtension: dayStartHour > 0 && key !== calendarKey(d),
+  };
+}
 
 export function parseKey(k) {
   const [y, m, d] = String(k).split('-').map(Number);
@@ -19,7 +107,7 @@ export function parseKey(k) {
 export function addDays(k, n) {
   const d = parseKey(k);
   d.setDate(d.getDate() + n);
-  return dateKey(d);
+  return calendarKey(d);   // k is already a logical day key — no second boundary
 }
 /** whole days from a → b (b later = positive) */
 export function daysBetween(a, b) {
@@ -145,6 +233,29 @@ export function calorieTarget({ profile, currentKg, todayKey = today() }) {
   };
 }
 
+/* ------------------------------- food math ------------------------------- */
+
+/**
+ * Scale a per-100g item to an actual portion.
+ *   "פסטה = 150 kcal / 5 g protein per 100 g" + 300 g  →  450 kcal · 15 g
+ *
+ * ★ The point is the PROTEIN. Calories Noam can estimate; protein is the number
+ * he says he suffers over. Once a food is in the library with a per-100g
+ * figure, every future portion computes its protein by itself.
+ *
+ * @param {{kcal:number, protein:number}} per100 the library figures per 100 g
+ * @param {number} grams the portion actually eaten
+ */
+export function scalePer100g(per100, grams) {
+  const g = Number(grams);
+  if (!Number.isFinite(g) || g <= 0) return { kcal: 0, protein: 0 };
+  const f = g / 100;
+  return {
+    kcal: Math.round((Number(per100?.kcal) || 0) * f),
+    protein: round((Number(per100?.protein) || 0) * f, 1),
+  };
+}
+
 /** Protein target: 2.0 g per kg of bodyweight (upper end of the hypertrophy range). */
 export function proteinTarget(kg) {
   return kg ? Math.round(2.0 * kg) : null;
@@ -255,7 +366,9 @@ export function lastSetsFor(state, name, excludeSessionId = null) {
     const ex = (s.exercises || []).find(e => exKey(e.name) === key);
     if (!ex) continue;
     const done = (ex.sets || []).filter(x => x.done && (x.kg || x.reps));
-    if (done.length) return { date: s.date, sets: done };
+    // The note travels WITH the sets. "60×8" without "nobody spotted me" is a
+    // number Noam would misread a week later — that is the whole point of C1.
+    if (done.length) return { date: s.date, sets: done, note: ex.note || '' };
   }
   return null;
 }

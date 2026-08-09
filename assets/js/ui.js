@@ -42,7 +42,35 @@ export function haptic(pattern = 12) {
   try { navigator.vibrate?.(pattern); } catch { /* ignore */ }
 }
 
+/* ------------------------------- audio -----------------------------------
+   Bug reported 2026-08-09: "after I turned the screen off the beep stopped for
+   the whole workout — even when I turned the screen back on."
+
+   Two separate iOS behaviours, both real:
+   1. Backgrounding a PWA SUSPENDS the AudioContext. Coming back to the
+      foreground does NOT resume it — the context stays suspended until
+      resume() is called, and on iOS resume() only takes from inside a user
+      gesture. So we retry on visibilitychange AND on every touch, forever
+      (not once: one gesture at boot is exactly what used to wear off).
+   2. The physical mute switch silences Web Audio (but not <audio> tags).
+      navigator.audioSession — WebKit-only, Safari 16.4+ — is the one lever a
+      web app has: type 'transient' asks iOS for a short sound that plays over
+      the ringer switch and ducks (rather than kills) whatever music is on.
+      Guarded; on any other browser it simply does not exist.
+   Neither is a full fix for audio while backgrounded — that is not solvable in
+   a PWA on iOS. The real fix is C2's wake lock: the screen never sleeps.
+   -------------------------------------------------------------------------- */
+
 let audioCtx = null;
+
+/** Ask iOS to let short sounds through the ringer switch. Safari-only, silent
+ *  no-op everywhere else. Call with 'auto' to hand the session back. */
+export function audioSessionType(type = 'transient') {
+  try {
+    if ('audioSession' in navigator) navigator.audioSession.type = type;
+  } catch { /* not supported — the beep just obeys the mute switch */ }
+}
+
 /** Two-tone chime generated with WebAudio — no asset file, works offline. */
 export function beep() {
   try {
@@ -65,14 +93,78 @@ export function beep() {
     });
   } catch { /* audio is a nicety, never a failure */ }
 }
-/** Unlock WebAudio on the first user gesture (iOS requirement). */
-export function primeAudio() {
+/**
+ * Unlock (or RE-unlock) WebAudio. iOS requires a user gesture, and it re-locks
+ * the context every time the app is backgrounded — so this is wired to run on
+ * every touch and every return to the foreground, not once at boot.
+ *
+ * @param {boolean} [create] build the context if it does not exist yet. Only
+ *   true from a real gesture: constructing an AudioContext without one is
+ *   refused by the browser and logs a warning on every cold load.
+ */
+export function primeAudio(create = true) {
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return;
-    audioCtx = audioCtx || new Ctx();
+    if (!audioCtx) {
+      if (!create) return;
+      audioCtx = new Ctx();
+    }
     if (audioCtx.state === 'suspended') audioCtx.resume();
   } catch { /* ignore */ }
+}
+export function audioState() { return audioCtx ? audioCtx.state : 'none'; }
+
+if (typeof document !== 'undefined') {
+  const fromGesture = () => primeAudio(true);
+  // passive + capture: never competes with a tap, never misses one
+  document.addEventListener('pointerdown', fromGesture, { passive: true, capture: true });
+  document.addEventListener('touchstart', fromGesture, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => {
+    // Returning to the foreground is not a gesture — only revive what exists.
+    if (document.visibilityState === 'visible') primeAudio(false);
+  });
+}
+
+/* --------------------------- screen wake lock -----------------------------
+   The honest fix for "the timer went quiet": keep the screen on while a
+   workout is live, so iOS never freezes our timers in the first place.
+   Safari 16.4+ / Chrome. The lock is released by the OS whenever the page
+   hides, so we re-acquire on every return to the foreground.
+   -------------------------------------------------------------------------- */
+
+let wakeLock = null;
+let wakeWanted = false;
+
+async function acquireWakeLock() {
+  if (!wakeWanted || wakeLock) return;
+  try {
+    if (!('wakeLock' in navigator)) return;
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener?.('release', () => { wakeLock = null; });
+  } catch { wakeLock = null; /* denied (low battery, no support) — never fatal */ }
+}
+
+/** Hold the screen awake until releaseWake() is called. Safe to call twice. */
+export function requestWake() {
+  wakeWanted = true;
+  acquireWakeLock();
+}
+export function releaseWake() {
+  wakeWanted = false;
+  try { wakeLock?.release?.(); } catch { /* ignore */ }
+  wakeLock = null;
+}
+/** Did the OS actually grant it? (Headless browsers and low battery say no.) */
+export function wakeActive() { return Boolean(wakeLock); }
+/** Are we currently ASKING for it? This is the part the app controls. */
+export function wakeRequested() { return wakeWanted; }
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') acquireWakeLock();
+    else wakeLock = null;   // iOS already released it; drop our stale handle
+  });
 }
 
 /* -------------------------------- toast ---------------------------------- */
@@ -244,6 +336,33 @@ export function deletableRow(contentEl, onDelete, { label = 'מחק' } = {}) {
   });
   contentEl.appendChild(btn);
   return swipeRow(contentEl, onDelete, 'מחק');
+}
+
+/* --------------------------- day-boundary note ---------------------------
+   A1: the boundary must never be magic. It is invisible for nineteen hours a
+   day and speaks up in exactly the window where the logical day and the wall
+   calendar disagree — which is the window Noam actually eats in.
+   -------------------------------------------------------------------------- */
+
+/**
+ * Bidi note: an LTR run ("09.08", "05:00") followed by neutral punctuation in
+ * an RTL paragraph makes the punctuation jump to the wrong side — the first
+ * draft rendered ".05:00-היום מתחלף ב". So every LTR run here ENDS its line,
+ * and no sentence ends with a period after one.
+ *
+ * @param {object} b the object returned by calc.dayBoundary()
+ * @param {string} dayName e.g. "יום ראשון"
+ * @param {string} dateLabel e.g. "09.08"
+ * @returns {HTMLElement|null} null outside the after-midnight window
+ */
+export function dayNote(b, dayName, dateLabel) {
+  if (!b || !b.inExtension) return null;
+  const n = elm('div', 'daynote');
+  n.innerHTML = `<span class="daynote__icon">🌙</span>
+    <span>אחרי חצות — מה שתרשום עכשיו נרשם ל<b>${esc(dayName)}</b>,
+      <b dir="ltr">${esc(dateLabel)}</b><br>
+      היום מתחלף בשעה <span dir="ltr">${esc(b.startLabel)}</span></span>`;
+  return n;
 }
 
 /* ------------------------------ small bits ------------------------------- */

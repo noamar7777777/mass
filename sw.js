@@ -4,9 +4,14 @@
    ========================================================================== */
 
 // v3 (2026-08-07): entries.js added; deletable rows, weight fix, scroll reset.
+// v4 (2026-08-09): wave A — configurable day boundary (calc.dayKeyAt), RTL time axis.
+//                  wave C — per-exercise notes, wake lock + audio recovery, no dbl-tap zoom.
+//                  wave B — per-100g food items, protein as a first-class field,
+//                           frequency+recency picker, schema v1→v2 migration.
+//                  Every one of those touches a precached file — hence the bump.
 // An installed PWA is cache-first — a file that is not listed here, or a version
 // that is not bumped, means Noam's phone keeps running yesterday's app.
-const CACHE_VERSION = 'mass-v3';
+const CACHE_VERSION = 'mass-v4';
 
 const PRECACHE = [
   './',
